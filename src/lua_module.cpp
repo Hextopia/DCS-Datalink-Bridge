@@ -164,7 +164,9 @@ int l_sync_bacn_units(lua_State* L) {
             luaPop(L, 1);  // Pop value, keep key for next lua_next call.
         }
 
-        g_runtime.syncBacnUnits(units);
+        const std::size_t unattached = g_runtime.syncBacnUnits(units);
+        lua_pushnumber(L, static_cast<double>(unattached));
+        return 1;
     } catch (...) {
         dcs_bridge::dcsLog("Exception caught in Lua sync_bacn_units");
     }

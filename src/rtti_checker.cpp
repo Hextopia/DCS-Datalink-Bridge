@@ -128,7 +128,8 @@ ModuleBounds queryModuleBoundsForAddress(const void* addr) noexcept {
 bool hasMsvcRttiBase(
     const void* obj,
     const char* expected_mangled_type,
-    const ModuleBounds& bounds) noexcept {
+    const ModuleBounds& bounds,
+    bool require_zero_offset) noexcept {
     if (obj == nullptr ||
         expected_mangled_type == nullptr ||
         expected_mangled_type[0] == '\0' ||
@@ -167,6 +168,9 @@ bool hasMsvcRttiBase(
 
     const std::uintptr_t img_base = col_addr - static_cast<std::uintptr_t>(col->pSelf);
     if (img_base != bounds.base) {
+        return false;
+    }
+    if (require_zero_offset && col->offset != 0u) {
         return false;
     }
 
@@ -211,6 +215,9 @@ bool hasMsvcRttiBase(
 
         if (expected_len + 1u <= max_name_bytes &&
             std::memcmp(name, expected_mangled_type, expected_len + 1u) == 0) {
+            if (require_zero_offset && (bcd->mdisp != 0 || bcd->pdisp != -1)) {
+                continue;
+            }
             return true;
         }
     }

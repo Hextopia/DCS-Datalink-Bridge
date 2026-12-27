@@ -38,6 +38,19 @@ public:
                                             double course_deg, double speed_kt,
                                             ed::string& out_csv);
 
+    // ?packLandTrack@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@0HHHNNNNNAEAV23@@Z
+    DCS_DLLIMPORT static int packLandTrack(const ed::string& src_tn, const ed::string& track_tn,
+                                           int identity, int platform, int environment,
+                                           double lat_deg, double lon_deg, double alt_ft,
+                                           double course_deg, double speed_kt, ed::string& out_csv);
+
+    // ?packMissionAssignment@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@0NNNNNHAEAV23@@Z
+    DCS_DLLIMPORT static int packMissionAssignment(const ed::string& src_tn,
+                                                   const ed::string& dst_tn,
+                                                   double lat_deg, double lon_deg, double alt_ft,
+                                                   double course_deg, double speed_kt,
+                                                   int mode, ed::string& out_csv);
+
     // ?packMiniSPI@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@HHHHNNNAEAV23@@Z
     DCS_DLLIMPORT static int packMiniSPI(const ed::string& src_tn, int p1, int p2, int p3, int p4,
                                          double lat_deg, double lon_deg, double alt_ft,
@@ -328,56 +341,6 @@ std::string extractL16Callsign(const TADIL_J::DataAirPPLI& ppli) {
     return sanitizeCallsign(raw);
 }
 
-// Fallback structural extraction when J3.5 / J12.0 pack APIs are not exported in wRadio.def.
-bool extractGroundCoordsFallback(const std::vector<std::string_view>& cols,
-                                 std::string& out_src_tn,
-                                 std::string& out_trk_tn,
-                                 double& out_lat,
-                                 double& out_lon,
-                                 double& out_alt_ft) noexcept {
-    out_src_tn.clear();
-    out_trk_tn.clear();
-    for (std::size_t i = 1u; i < cols.size(); ++i) {
-        if (parseOctal(cols[i], 4u).has_value()) {
-            if (out_src_tn.empty()) {
-                out_src_tn = std::string(cols[i]);
-            } else if (out_trk_tn.empty()) {
-                out_trk_tn = std::string(cols[i]);
-            }
-        }
-    }
-
-    // Locate a plausible (lat, lon) pair in decimal degrees, skipping integer-only columns.
-    for (std::size_t i = 1u; i + 1u < cols.size(); ++i) {
-        if (cols[i].find('.') == std::string_view::npos ||
-            cols[i + 1u].find('.') == std::string_view::npos) {
-            continue;
-        }
-        double lat = 0.0;
-        double lon = 0.0;
-        if (parseStrictDouble(cols[i], lat) && parseStrictDouble(cols[i + 1u], lon) &&
-            lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0) {
-            out_lat = lat;
-            out_lon = lon;
-            out_alt_ft = 0.0;
-            if (i >= 2u) {
-                double prev = 0.0;
-                if (parseStrictDouble(cols[i - 1u], prev) && prev >= -1500.0 && prev <= 80000.0) {
-                    out_alt_ft = prev;
-                }
-            }
-            if (out_alt_ft == 0.0 && i + 2u < cols.size()) {
-                double next = 0.0;
-                if (parseStrictDouble(cols[i + 2u], next) && next >= -1500.0 && next <= 80000.0) {
-                    out_alt_ft = next;
-                }
-            }
-            return !out_src_tn.empty();
-        }
-    }
-    return false;
-}
-
 }  // namespace
 
 void dcsLog(std::string_view message) noexcept {
@@ -419,6 +382,12 @@ void DcsCodecAdapter::ensureScratchFresh() noexcept {
         cached_wradio_ = wradio;
         self_test_passed_ = false;
         logged_first_j23_ = false;
+        j2_2_map_ = {};
+        j3_2_map_ = {};
+        j3_5_map_ = {};
+        k05_01_map_ = {};
+        j12_0_map_ = {};
+        j12_6_map_ = {};
     }
 }
 
@@ -593,11 +562,78 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         all_ok = all_ok && map.valid && acc_ok;
     }
 
-    // Log J3.5 / J12.0 parser bounds for Day-1 verification.
+    // 4b. SADL packLandTrack (J3.5) -> parse -> sentinel field map discovery.
+    // Both packLandTrack and packMissionAssignment are exported in wRadio.def; if either map
+    // fails self-test, decodeSadl returns Kind::None for that message type without breaking
+    // validated flows.
     {
+        assignEdString(scratch_arg0_, kSentinelSrcTn);
+        assignEdString(scratch_arg1_, kSentinelTrkTn);
+        assignEdString(scratch_out_, "");
+        const int rc = SADL_msgsPacker::packLandTrack(
+            scratch_arg0_, scratch_arg1_, kIdentHostile, kPlatTank, 2,
+            kSentinelLat, kSentinelLon, kSentinelAltFt,
+            kSentinelCourseDeg, kSentinelSpeedKt, scratch_out_);
+        const std::string csv = edToStd(scratch_out_);
+        const bool parsed = !csv.empty() && SADL_msgsParser::parse(scratch_out_);
+        const auto cols = splitCsv(csv);
+        SadlFieldMap map{};
+        map.col_count = static_cast<int>(cols.size());
+        map.src_tn = findStringCol(cols, kSentinelSrcTn);
+        map.track_tn = findStringCol(cols, kSentinelTrkTn, map.src_tn);
+        map.identity = findIntCol(cols, kIdentHostile, {map.src_tn, map.track_tn});
+        map.platform = findIntCol(cols, kPlatTank, {map.src_tn, map.track_tn, map.identity});
+        map.lat = findNumericCol(cols, kSentinelLat, kGeoToleranceDeg);
+        map.lon = findNumericCol(cols, kSentinelLon, kGeoToleranceDeg, {map.lat});
+        map.alt = findNumericCol(cols, kSentinelAltFt, kAltToleranceFt, {map.lat, map.lon});
+        map.course = findNumericCol(cols, kSentinelCourseDeg, kCourseToleranceDeg,
+                                    {map.lat, map.lon, map.alt});
+        map.speed = findNumericCol(cols, kSentinelSpeedKt, kSpeedToleranceKt,
+                                   {map.lat, map.lon, map.alt, map.course});
+        std::string detail;
+        const bool acc_ok = parsed && verifySadlParserAccessors(
+            csv, &SADL_msgsParser::J3_5::getIdx, &SADL_msgsParser::J3_5::getLastIdx, detail);
+        map.valid = parsed && acc_ok && map.src_tn > 0 && map.track_tn > 0 &&
+                    map.lat > 0 && map.lon > 0 && map.alt > 0;
+        j3_5_map_ = map;
         std::ostringstream sub;
-        sub << "SADL.J3_5.lastIdx=" << SADL_msgsParser::J3_5::getLastIdx()
-            << ",J12_0.lastIdx=" << SADL_msgsParser::J12_0::getLastIdx();
+        sub << "SADL.J3_5(rc=" << rc << ",ok=" << map.valid
+            << "," << detail << ",csv=\"" << csv << "\")";
+        emitSubTest(sub.str());
+    }
+
+    // 4c. SADL packMissionAssignment (J12.0) -> parse -> sentinel field map discovery.
+    {
+        assignEdString(scratch_arg0_, kSentinelSrcTn);
+        assignEdString(scratch_arg1_, kSentinelTrkTn);
+        assignEdString(scratch_out_, "");
+        const int rc = SADL_msgsPacker::packMissionAssignment(
+            scratch_arg0_, scratch_arg1_,
+            kSentinelLat, kSentinelLon, kSentinelAltFt,
+            kSentinelCourseDeg, kSentinelSpeedKt, 1, scratch_out_);
+        const std::string csv = edToStd(scratch_out_);
+        const bool parsed = !csv.empty() && SADL_msgsParser::parse(scratch_out_);
+        const auto cols = splitCsv(csv);
+        SadlFieldMap map{};
+        map.col_count = static_cast<int>(cols.size());
+        map.src_tn = findStringCol(cols, kSentinelSrcTn);
+        map.track_tn = findStringCol(cols, kSentinelTrkTn, map.src_tn);
+        map.lat = findNumericCol(cols, kSentinelLat, kGeoToleranceDeg);
+        map.lon = findNumericCol(cols, kSentinelLon, kGeoToleranceDeg, {map.lat});
+        map.alt = findNumericCol(cols, kSentinelAltFt, kAltToleranceFt, {map.lat, map.lon});
+        map.course = findNumericCol(cols, kSentinelCourseDeg, kCourseToleranceDeg,
+                                    {map.lat, map.lon, map.alt});
+        map.speed = findNumericCol(cols, kSentinelSpeedKt, kSpeedToleranceKt,
+                                   {map.lat, map.lon, map.alt, map.course});
+        std::string detail;
+        const bool acc_ok = parsed && verifySadlParserAccessors(
+            csv, &SADL_msgsParser::J12_0::getIdx, &SADL_msgsParser::J12_0::getLastIdx, detail);
+        map.valid = parsed && acc_ok && map.src_tn > 0 &&
+                    map.lat > 0 && map.lon > 0 && map.alt > 0;
+        j12_0_map_ = map;
+        std::ostringstream sub;
+        sub << "SADL.J12_0(rc=" << rc << ",ok=" << map.valid
+            << "," << detail << ",csv=\"" << csv << "\")";
         emitSubTest(sub.str());
     }
 
@@ -909,21 +945,39 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
     }
 
     if (tag == "J3.5" || tag == "J12.0") {
-        std::string src_tn;
-        std::string trk_tn;
+        const SadlFieldMap& map = (tag == "J3.5") ? j3_5_map_ : j12_0_map_;
+        if (!map.valid) {
+            return out;
+        }
+        const std::string_view src = getCol(cols, map.src_tn);
         double lat = 0.0;
         double lon = 0.0;
         double alt = 0.0;
-        if (extractGroundCoordsFallback(cols, src_tn, trk_tn, lat, lon, alt)) {
-            out.kind = DecodedSadl::Kind::HostileGroundOrSpi;
-            out.ground_marker.source_tn_octal4 = std::move(src_tn);
-            out.ground_marker.track_tn_octal4 = std::move(trk_tn);
-            out.ground_marker.is_hostile_target = true;
-            out.ground_marker.platform = kPlatUnknown;
-            out.ground_marker.lat_deg = lat;
-            out.ground_marker.lon_deg = lon;
-            out.ground_marker.alt_ft = alt;
+        if (!parseOctal(src, 4u).has_value() ||
+            !parseDoubleCol(cols, map.lat, lat) ||
+            !parseDoubleCol(cols, map.lon, lon) ||
+            !parseDoubleCol(cols, map.alt, alt)) {
+            return out;
         }
+        std::string trk_tn;
+        if (map.track_tn > 0) {
+            const std::string_view trk = getCol(cols, map.track_tn);
+            if (parseOctal(trk, 4u).has_value()) {
+                trk_tn = std::string(trk);
+            }
+        }
+        int plat = kPlatUnknown;
+        if (map.platform > 0) {
+            (void)parseIntCol(cols, map.platform, plat);
+        }
+        out.kind = DecodedSadl::Kind::HostileGroundOrSpi;
+        out.ground_marker.source_tn_octal4 = std::string(src);
+        out.ground_marker.track_tn_octal4 = std::move(trk_tn);
+        out.ground_marker.is_hostile_target = true;
+        out.ground_marker.platform = plat;
+        out.ground_marker.lat_deg = lat;
+        out.ground_marker.lon_deg = lon;
+        out.ground_marker.alt_ft = alt;
         return out;
     }
 

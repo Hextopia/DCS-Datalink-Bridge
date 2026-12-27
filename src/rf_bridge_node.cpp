@@ -298,6 +298,7 @@ void DcsBridgeRuntime::onMissionStart(bool is_multiplayer) {
     fallback_scan_done_ = false;
     has_last_step_time_ = false;
     last_step_time_ = 0.0;
+    has_model_time_ = false;
     current_model_time_ = 0.0;
     codec_ready_ = false;
 
@@ -324,8 +325,22 @@ void DcsBridgeRuntime::onMissionStop() {
     fallback_scan_done_ = false;
     has_last_step_time_ = false;
     last_step_time_ = 0.0;
+    has_model_time_ = false;
     current_model_time_ = 0.0;
     slot_used_mask_ = 0u;
+}
+
+void DcsBridgeRuntime::handleModelTimeRewind(double now_sec) noexcept {
+    if (!std::isfinite(now_sec)) {
+        return;
+    }
+    if (has_model_time_ && now_sec < current_model_time_) {
+        entity_cache_.clear();
+        has_last_step_time_ = false;
+        last_step_time_ = now_sec;
+    }
+    has_model_time_ = true;
+    current_model_time_ = now_sec;
 }
 
 void DcsBridgeRuntime::configure(const BridgeConfig& cfg) {
@@ -467,9 +482,11 @@ bool DcsBridgeRuntime::tryBorrowLink16Terminal(TerminalHandle& out, ObjectID nod
 
     void* const vptr = *reinterpret_cast<void* const*>(existing);
     const ModuleBounds owner_bounds = queryModuleBoundsForAddress(vptr);
+    // Day-1: wCommunicator::getById may return an embedded wCommunicator subobject rather than
+    // the primary wDatalinkCommunicator base; require_zero_offset=true guards dl_get_type().
     if (owner_bounds.base == 0u ||
-        (!hasMsvcRttiBase(existing, ".?AVwDatalinkCommunicator@@", owner_bounds) &&
-         !hasMsvcRttiBase(existing, ".?AVwDatalinkCommunicatorCmn@@", owner_bounds))) {
+        (!hasMsvcRttiBase(existing, ".?AVwDatalinkCommunicator@@", owner_bounds, true) &&
+         !hasMsvcRttiBase(existing, ".?AVwDatalinkCommunicatorCmn@@", owner_bounds, true))) {
         return false;
     }
 
@@ -714,21 +731,22 @@ void DcsBridgeRuntime::detachAllNodes() noexcept {
     nodes_.clear();
 }
 
-void DcsBridgeRuntime::syncBacnUnits(const std::vector<TaggedBacnUnit>& units) {
+std::size_t DcsBridgeRuntime::syncBacnUnits(const std::vector<TaggedBacnUnit>& units) {
     if (!mission_active_ || !codec_ready_ || !refreshBindings()) {
-        return;
+        return units.size();
     }
     const double now_sec = wTime::GetModelTime();
-    if (std::isfinite(now_sec)) {
-        current_model_time_ = now_sec;
-    }
+    handleModelTimeRewind(now_sec);
 
+    std::size_t unattached_count = 0u;
     std::unordered_map<ObjectID, bool> desired;
     desired.reserve(units.size());
     for (const auto& u : units) {
         if (isValidCoalition(u.coalition)) {
             desired[u.object_id] = true;
-            (void)attachNode(u);
+            if (!attachNode(u)) {
+                ++unattached_count;
+            }
         }
     }
 
@@ -742,6 +760,7 @@ void DcsBridgeRuntime::syncBacnUnits(const std::vector<TaggedBacnUnit>& units) {
     for (ObjectID id : to_remove) {
         detachNode(id);
     }
+    return unattached_count;
 }
 
 void DcsBridgeRuntime::runOneTimeSpFallbackScan() {
@@ -808,14 +827,12 @@ void DcsBridgeRuntime::step() {
     if (!std::isfinite(now_sec)) {
         return;
     }
-    if (has_last_step_time_ && now_sec < last_step_time_) {
-        entity_cache_.clear();
-    } else if (has_last_step_time_ && (now_sec - last_step_time_) < cfg_.step_interval_sec) {
+    handleModelTimeRewind(now_sec);
+    if (has_last_step_time_ && (now_sec - last_step_time_) < cfg_.step_interval_sec) {
         return;
     }
     has_last_step_time_ = true;
     last_step_time_ = now_sec;
-    current_model_time_ = now_sec;
 
     std::vector<ObjectID> dead_ids;
     for (auto& [id, node] : nodes_) {
@@ -1001,9 +1018,7 @@ void DcsBridgeRuntime::handleReceive(const void* comm, TxChannel channel,
     }
 
     const double now_sec = wTime::GetModelTime();
-    if (std::isfinite(now_sec)) {
-        current_model_time_ = now_sec;
-    }
+    handleModelTimeRewind(now_sec);
 
     const std::string_view csv(msg.message.c_str(), msg.message.size());
     if (channel == TxChannel::Link16) {

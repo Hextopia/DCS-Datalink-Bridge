@@ -124,7 +124,8 @@ private:
 
         std::unordered_map<std::uint32_t, L16PpliEntry> l16_pplis;
         std::unordered_map<std::uint64_t, L16AirTrackEntry> l16_air_tracks;
-        std::unordered_map<std::uint32_t, MiniSpiEntry> mini_spis;
+        std::unordered_map<std::string, MiniSpiEntry> mini_spis;
+        std::unordered_map<std::uint32_t, std::string> fighter_sender_to_mini_spi_key;
         std::unordered_map<std::uint32_t, SadlPpliEntry> sadl_pplis;
         std::unordered_map<std::uint64_t, GroundTrackEntry> hostile_ground_markers;
         std::unordered_map<std::uint64_t, GroundTrackEntry> friendly_ground_groups;

@@ -29,6 +29,8 @@ local CONFIG = {
 
 -- Lua-side dirty-flag poll cadence (does NOT call coalition.getGroups after mission start).
 local POLL_INTERVAL_SEC = 0.5
+local RETRY_SYNC_INTERVAL_SEC = 2.0
+local STEP_ERR_LOG_INTERVAL_SEC = 5.0
 local DLL_RELATIVE_PATH = "Mods\\tech\\DCS_Datalink_Bridge\\bin\\DatalinkBridge.dll"
 local LOG_PREFIX = "[DatalinkBridge-hook] "
 
@@ -103,8 +105,9 @@ local function build_install_script(tag_token)
         "  end",
         "  local function get_object_id(obj)",
         "    if type(obj) ~= 'table' and type(obj) ~= 'userdata' then return nil end",
-        "    if obj.getObjectID then",
-        "      local ok, oid = pcall(obj.getObjectID, obj)",
+        "    local ok_fn, fn = pcall(function() return obj.getObjectID end)",
+        "    if ok_fn and type(fn) == 'function' then",
+        "      local ok, oid = pcall(fn, obj)",
         "      if ok and type(oid) == 'number' and oid > 0 then return oid end",
         "    end",
         "    local ok, raw_id = pcall(function() return obj.id_ end)",
@@ -176,8 +179,9 @@ local function build_install_script(tag_token)
         "  function handler:onEvent(event)",
         "    if type(event) ~= 'table' or not event.initiator then return end",
         "    local eid = event.id",
+        "    if eid == nil then return end",
         "    local init = event.initiator",
-        "    if eid == ev_birth then",
+        "    if ev_birth ~= nil and eid == ev_birth then",
         "      local oid, u, unit_coal = inspect_unit(init)",
         "      if oid then",
         "        state.units[oid] = { unit = u, coalition = unit_coal }",
@@ -189,7 +193,7 @@ local function build_install_script(tag_token)
         "          state.dirty = true",
         "        end",
         "      end",
-        "    elseif eid == ev_dead or eid == ev_crash or eid == ev_lost or eid == ev_enter then",
+        "    elseif (ev_dead ~= nil and eid == ev_dead) or (ev_crash ~= nil and eid == ev_crash) or (ev_lost ~= nil and eid == ev_lost) or (ev_enter ~= nil and eid == ev_enter) then",
         "      local raw_oid = get_object_id(init)",
         "      if raw_oid and state.units[raw_oid] then",
         "        state.units[raw_oid] = nil",
@@ -294,9 +298,14 @@ local function parse_bacn_csv(payload)
 end
 
 local mission_active = false
+local mission_handler_installed = false
 local mission_hook_ok = false
 local mission_hook_warned = false
 local last_poll_time = -1.0
+local last_bacn_units = nil
+local needs_retry_sync = false
+local last_retry_time = -1.0
+local last_step_err_log_time = -1.0
 
 local function is_active_server()
     return type(DCS) == "table" and type(DCS.isServer) == "function" and DCS.isServer() == true
@@ -327,7 +336,29 @@ local function handle_mission_hook_unavailable(reason)
     end
 end
 
-local function poll_and_sync_bacn_units()
+local function sync_cached_bacn_units(now)
+    if type(last_bacn_units) ~= "table" then
+        needs_retry_sync = false
+        return
+    end
+
+    local sync_ok, unattached = pcall(DatalinkBridge.sync_bacn_units, last_bacn_units)
+    if not sync_ok then
+        log_warn("sync_bacn_units error: " .. tostring(unattached))
+        needs_retry_sync = (#last_bacn_units > 0)
+        last_retry_time = now
+        return
+    end
+
+    if type(unattached) == "number" and unattached > 0 and #last_bacn_units > 0 then
+        needs_retry_sync = true
+        last_retry_time = now
+    else
+        needs_retry_sync = false
+    end
+end
+
+local function poll_and_sync_bacn_units(now)
     if not mission_hook_ok then
         return
     end
@@ -349,14 +380,12 @@ local function poll_and_sync_bacn_units()
         return
     end
 
-    local units = parse_bacn_csv(res)
-    local sync_ok, sync_err = pcall(DatalinkBridge.sync_bacn_units, units)
-    if not sync_ok then
-        log_warn("sync_bacn_units error: " .. tostring(sync_err))
-    end
+    last_bacn_units = parse_bacn_csv(res)
+    sync_cached_bacn_units(now)
 end
 
-local function install_mission_hook()
+local function install_mission_hook(now)
+    mission_handler_installed = false
     if type(net) ~= "table" or type(net.dostring_in) ~= "function" then
         handle_mission_hook_unavailable("net.dostring_in missing")
         return
@@ -369,8 +398,9 @@ local function install_mission_hook()
         return
     end
 
+    mission_handler_installed = true
     mission_hook_ok = true
-    poll_and_sync_bacn_units()
+    poll_and_sync_bacn_units(now)
 end
 
 local callbacks = {}
@@ -380,10 +410,15 @@ function callbacks.onSimulationStart()
         return
     end
 
-    mission_active = true
+    mission_active = false
+    mission_handler_installed = false
     mission_hook_ok = false
     mission_hook_warned = false
     last_poll_time = -1.0
+    last_bacn_units = nil
+    needs_retry_sync = false
+    last_retry_time = -1.0
+    last_step_err_log_time = -1.0
 
     local cfg_ok, cfg_err = pcall(DatalinkBridge.configure, CONFIG)
     if not cfg_ok then
@@ -397,8 +432,10 @@ function callbacks.onSimulationStart()
         return
     end
 
-    install_mission_hook()
-    last_poll_time = get_model_time()
+    mission_active = true
+    local now = get_model_time()
+    install_mission_hook(now)
+    last_poll_time = now
 end
 
 function callbacks.onSimulationFrame()
@@ -409,22 +446,38 @@ function callbacks.onSimulationFrame()
     local now = get_model_time()
     if mission_hook_ok and (last_poll_time < 0.0 or now < last_poll_time or (now - last_poll_time) >= POLL_INTERVAL_SEC) then
         last_poll_time = now
-        poll_and_sync_bacn_units()
+        poll_and_sync_bacn_units(now)
+    end
+
+    if needs_retry_sync and last_bacn_units and #last_bacn_units > 0
+       and (last_retry_time < 0.0 or now < last_retry_time or (now - last_retry_time) >= RETRY_SYNC_INTERVAL_SEC) then
+        sync_cached_bacn_units(now)
     end
 
     local step_ok, step_err = pcall(DatalinkBridge.step)
     if not step_ok then
-        log_warn("step error: " .. tostring(step_err))
+        if last_step_err_log_time < 0.0 or now < last_step_err_log_time or (now - last_step_err_log_time) >= STEP_ERR_LOG_INTERVAL_SEC then
+            last_step_err_log_time = now
+            log_warn("step error: " .. tostring(step_err))
+        end
     end
 end
 
 function callbacks.onSimulationStop()
-    if not mission_active then
-        return
-    end
-
-    if mission_hook_ok and type(net) == "table" and type(net.dostring_in) == "function" then
+    if mission_handler_installed and type(net) == "table" and type(net.dostring_in) == "function" then
         pcall(net.dostring_in, "mission", CLEANUP_MISSION_SCRIPT)
+    end
+    mission_handler_installed = false
+
+    if not mission_active then
+        mission_hook_ok = false
+        mission_hook_warned = false
+        last_poll_time = -1.0
+        last_bacn_units = nil
+        needs_retry_sync = false
+        last_retry_time = -1.0
+        last_step_err_log_time = -1.0
+        return
     end
 
     local stop_ok, stop_err = pcall(DatalinkBridge.on_mission_stop)
@@ -436,6 +489,10 @@ function callbacks.onSimulationStop()
     mission_hook_ok = false
     mission_hook_warned = false
     last_poll_time = -1.0
+    last_bacn_units = nil
+    needs_retry_sync = false
+    last_retry_time = -1.0
+    last_step_err_log_time = -1.0
 end
 
 if type(DCS) == "table" and type(DCS.setUserCallbacks) == "function" then

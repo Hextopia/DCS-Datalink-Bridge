@@ -26,7 +26,7 @@ public:
 
     void onMissionStart(bool is_multiplayer);
     void onMissionStop();
-    void syncBacnUnits(const std::vector<TaggedBacnUnit>& units);
+    std::size_t syncBacnUnits(const std::vector<TaggedBacnUnit>& units);
     void runOneTimeSpFallbackScan();
     void step();
     void configure(const BridgeConfig& cfg);
@@ -152,6 +152,7 @@ private:
     };
 
     bool refreshBindings() noexcept;
+    void handleModelTimeRewind(double now_sec) noexcept;
     void resetScratchTxMsg() noexcept;
     void prepareTxMsg(ObjectID sender_id, std::string_view csv) noexcept;
     void* findMovingObjectInBox(ObjectID id, double x, double z,
@@ -188,6 +189,7 @@ private:
     bool fallback_scan_done_ = false;
     bool has_last_step_time_ = false;
     double last_step_time_ = 0.0;
+    bool has_model_time_ = false;
     double current_model_time_ = 0.0;
 
     std::uint32_t slot_used_mask_ = 0u;

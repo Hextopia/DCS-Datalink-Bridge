@@ -62,7 +62,9 @@ private:
 
     SadlFieldMap j2_2_map_{};
     SadlFieldMap j3_2_map_{};
+    SadlFieldMap j3_5_map_{};
     SadlFieldMap k05_01_map_{};
+    SadlFieldMap j12_0_map_{};
     SadlFieldMap j12_6_map_{};
 
     // Reused ed::string buffers prevent leaking edCore-allocated heap buffers,

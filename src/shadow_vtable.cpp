@@ -1,5 +1,13 @@
 #include "shadow_vtable.hpp"
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+
 #include <cstdint>
 #include <utility>
 
@@ -7,7 +15,24 @@ namespace dcs_bridge {
 namespace {
 
 constexpr std::size_t kMaxScanSlots = 32u;
-constexpr std::size_t kMaxTableSlots = 64u;
+constexpr std::size_t kMaxTableSlots = 256u;
+
+bool isExecutableCodePointer(const void* addr) noexcept {
+    if (addr == nullptr) {
+        return false;
+    }
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(addr, &mbi, sizeof(mbi)) == 0u || mbi.State != MEM_COMMIT) {
+        return false;
+    }
+    const DWORD prot = mbi.Protect;
+    if ((prot & (PAGE_GUARD | PAGE_NOACCESS)) != 0u) {
+        return false;
+    }
+    constexpr DWORD kExecMask =
+        PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    return (prot & kExecMask) != 0u;
+}
 
 }  // namespace
 
@@ -69,7 +94,7 @@ bool ShadowVtableHook::install(
             break;
         }
         const void* entry = *entry_addr;
-        if (entry == nullptr || !owner_bounds.contains(entry, 1u)) {
+        if (!isExecutableCodePointer(entry)) {
             break;
         }
         ++table_len;

@@ -17,7 +17,8 @@ ModuleBounds queryModuleBoundsForAddress(const void* addr) noexcept;
 bool hasMsvcRttiBase(
     const void* obj,
     const char* expected_mangled_type,
-    const ModuleBounds& bounds) noexcept;
+    const ModuleBounds& bounds,
+    bool require_zero_offset = false) noexcept;
 
 bool isMovingObjectRtti(const void* vi_obj) noexcept;
 
