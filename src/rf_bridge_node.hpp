@@ -156,7 +156,8 @@ private:
     void prepareTxMsg(ObjectID sender_id, std::string_view csv) noexcept;
     void* findMovingObjectInBox(ObjectID id, double x, double z,
                                 double y_min, double y_max,
-                                double xz_half_extent_m) noexcept;
+                                double xz_half_extent_m,
+                                bool* out_confirmed_dead = nullptr) const noexcept;
     bool createOwnedTerminal(TerminalHandle& out, void* moving_obj, DatalinkTypes dl_type,
                              double freq_hz, double bandwidth_hz, ObjectID node_id,
                              TxChannel channel, void* thunk_fn) noexcept;

@@ -336,7 +336,11 @@ void DcsBridgeRuntime::configure(const BridgeConfig& cfg) {
 
 void* DcsBridgeRuntime::findMovingObjectInBox(ObjectID id, double x, double z,
                                               double y_min, double y_max,
-                                              double xz_half_extent_m) noexcept {
+                                              double xz_half_extent_m,
+                                              bool* out_confirmed_dead) const noexcept {
+    if (out_confirmed_dead != nullptr) {
+        *out_confirmed_dead = false;
+    }
     if (!api_.ready() || !api_.pp_vi_obj_mgr || !*api_.pp_vi_obj_mgr) {
         return nullptr;
     }
@@ -361,7 +365,9 @@ void* DcsBridgeRuntime::findMovingObjectInBox(ObjectID id, double x, double z,
             continue;
         }
         if (api_.mo_is_dead(obj)) {
-            entity_cache_.erase(id);
+            if (out_confirmed_dead != nullptr) {
+                *out_confirmed_dead = true;
+            }
             return nullptr;
         }
         return obj;
@@ -418,12 +424,12 @@ bool DcsBridgeRuntime::createOwnedTerminal(TerminalHandle& out, void* moving_obj
     // Construct each intrusive LinkBase in-place and pass its address directly so LinkHost's
     // doubly-linked list never receives a shallow memcpy copy (Day-1: confirm callee owns/unlinks).
     auto* const link_host = static_cast<std::byte*>(moving_obj) + kLinkHostOffset;
-    cPointerTemplate<MovingObject> status_link{};
+    alignas(8) cPointerTemplate<MovingObject> status_link{};
     api_.link_ctor(&status_link);
     api_.link_set(&status_link, link_host);
     api_.status_ctor(out.status, dl_type, &status_link);
 
-    cPointerTemplate<MovingObject> comm_link{};
+    alignas(8) cPointerTemplate<MovingObject> comm_link{};
     api_.link_ctor(&comm_link);
     api_.link_set(&comm_link, link_host);
     api_.dl_ctor(out.comm, &comm_link, COMM_NET_FLAG_DATALINK, COMM_NET_FLAG_DATALINK,
@@ -595,11 +601,15 @@ bool DcsBridgeRuntime::attachNode(const TaggedBacnUnit& unit) {
         return false;
     }
 
+    bool confirmed_dead = false;
     void* moving_obj = findMovingObjectInBox(
         unit.object_id, unit.x, unit.z,
         unit.y - kAttachHalfExtentM, unit.y + kAttachHalfExtentM,
-        kAttachHalfExtentM);
+        kAttachHalfExtentM, &confirmed_dead);
     if (moving_obj == nullptr) {
+        if (confirmed_dead) {
+            entity_cache_.erase(unit.object_id);
+        }
         return false;
     }
 
@@ -855,13 +865,17 @@ std::optional<EntityInfo> DcsBridgeRuntime::lookupSender(std::uint32_t object_id
         double x = 0.0;
         double z = 0.0;
         MapCoordsSpace::MapCoords::GetCoords(lat_deg, lon_deg, x, z);
+        bool confirmed_dead = false;
         if (void* mo = findMovingObjectInBox(object_id, x, z, -5000.0, 30000.0,
-                                             kSenderHalfExtentM)) {
+                                             kSenderHalfExtentM, &confirmed_dead)) {
             const int coalition = api_.mo_coalition(mo);
             if (isValidCoalition(coalition)) {
                 cacheEntityFromPointer(mo, object_id, coalition, current_model_time_, std::nullopt);
                 return entity_cache_[object_id].info;
             }
+        } else if (confirmed_dead) {
+            entity_cache_.erase(object_id);
+            return std::nullopt;
         }
     }
 
