@@ -50,7 +50,6 @@ private:
         void** pp_world_mgr = nullptr;
 
         using LinkBaseCtorFn = void(__fastcall*)(void*);
-        using LinkBaseDtorFn = void(__fastcall*)(void*);
         using LinkBaseSetFn = void(__fastcall*)(void*, void*);
 
         using GetBoxListFn = int(__fastcall*)(void*, const osg::Vec3f&, const osg::Vec3f&,
@@ -72,9 +71,11 @@ private:
         using TransiverSetBoolFn = void(__fastcall*)(void*, bool);
         using TransiverUpdateFn = void(__fastcall*)(void*);
 
+        // Win64 x64 ABI passes >8-byte structs by pointer; pass &link directly to avoid
+        // shallow-copying the intrusive LinkBase list node.
         using StatusCtorFn = void(__fastcall*)(void*, DatalinkTypes,
-                                               cPointerTemplate<MovingObject>);
-        using DlCommCtorFn = void(__fastcall*)(void*, cPointerTemplate<MovingObject>,
+                                               cPointerTemplate<MovingObject>*);
+        using DlCommCtorFn = void(__fastcall*)(void*, cPointerTemplate<MovingObject>*,
                                                unsigned int, unsigned int, void*,
                                                DatalinkTypes, void*);
         using DlCommDtorFn = void(__fastcall*)(void*);
@@ -85,7 +86,6 @@ private:
         using GetDlTypeFn = int(__fastcall*)(const void*);
 
         LinkBaseCtorFn link_ctor = nullptr;
-        LinkBaseDtorFn link_dtor = nullptr;
         LinkBaseSetFn link_set = nullptr;
 
         GetBoxListFn get_box_list = nullptr;
@@ -156,8 +156,7 @@ private:
     void prepareTxMsg(ObjectID sender_id, std::string_view csv) noexcept;
     void* findMovingObjectInBox(ObjectID id, double x, double z,
                                 double y_min, double y_max,
-                                double xz_half_extent_m) const noexcept;
-    cPointerTemplate<MovingObject> makeObjectLink(void* moving_obj) const noexcept;
+                                double xz_half_extent_m) noexcept;
     bool createOwnedTerminal(TerminalHandle& out, void* moving_obj, DatalinkTypes dl_type,
                              double freq_hz, double bandwidth_hz, ObjectID node_id,
                              TxChannel channel, void* thunk_fn) noexcept;
@@ -171,7 +170,6 @@ private:
     void updateNodeKinematics(BridgeNode& node, double now_sec);
     void cacheEntityFromPointer(void* moving_obj, ObjectID id, int coalition,
                                 double now_sec, std::optional<TxChannel> channel);
-    bool shouldUseMailFallback() const noexcept;
     static bool passesHorizonCheck(double x1, double y1, double z1,
                                    double x2, double y2, double z2) noexcept;
     static void __fastcall onLink16ReceiveThunk(void* self, const datalink_msg& msg);

@@ -125,7 +125,6 @@ bool DcsBridgeRuntime::EngineBindings::ready() const noexcept {
            pp_vi_obj_mgr != nullptr &&
            pp_world_mgr != nullptr &&
            link_ctor != nullptr &&
-           link_dtor != nullptr &&
            link_set != nullptr &&
            get_box_list != nullptr &&
            mo_coalition != nullptr &&
@@ -219,7 +218,6 @@ bool DcsBridgeRuntime::refreshBindings() noexcept {
                              api_.pp_world_mgr);
 
     (void)dcs::resolveSymbol(L"edCore.dll", "??0LinkBase@@QEAA@XZ", api_.link_ctor);
-    (void)dcs::resolveSymbol(L"edCore.dll", "??1LinkBase@@QEAA@XZ", api_.link_dtor);
     (void)dcs::resolveSymbol(L"edCore.dll", "?Set@LinkBase@@IEAAXPEAVLinkHost@@@Z", api_.link_set);
 
     (void)dcs::resolveSymbol(L"edObjects.dll",
@@ -336,20 +334,9 @@ void DcsBridgeRuntime::configure(const BridgeConfig& cfg) {
     core_.configure(cfg_);
 }
 
-cPointerTemplate<MovingObject> DcsBridgeRuntime::makeObjectLink(void* moving_obj) const noexcept {
-    cPointerTemplate<MovingObject> link{};
-    if (moving_obj == nullptr || api_.link_ctor == nullptr || api_.link_set == nullptr) {
-        return link;
-    }
-    api_.link_ctor(&link);
-    auto* host = static_cast<std::byte*>(moving_obj) + kLinkHostOffset;
-    api_.link_set(&link, host);
-    return link;
-}
-
 void* DcsBridgeRuntime::findMovingObjectInBox(ObjectID id, double x, double z,
                                               double y_min, double y_max,
-                                              double xz_half_extent_m) const noexcept {
+                                              double xz_half_extent_m) noexcept {
     if (!api_.ready() || !api_.pp_vi_obj_mgr || !*api_.pp_vi_obj_mgr) {
         return nullptr;
     }
@@ -374,6 +361,7 @@ void* DcsBridgeRuntime::findMovingObjectInBox(ObjectID id, double x, double z,
             continue;
         }
         if (api_.mo_is_dead(obj)) {
+            entity_cache_.erase(id);
             return nullptr;
         }
         return obj;
@@ -427,12 +415,18 @@ bool DcsBridgeRuntime::createOwnedTerminal(TerminalHandle& out, void* moving_obj
     api_.tr_set_mod(out.transiver, 0);
     api_.tr_set_freq_sel(out.transiver, true, true);
 
-    // Re-initialize a fresh LinkBase for each by-value call (callee consumes its copy).
-    auto status_link = makeObjectLink(moving_obj);
-    api_.status_ctor(out.status, dl_type, status_link);
+    // Construct each intrusive LinkBase in-place and pass its address directly so LinkHost's
+    // doubly-linked list never receives a shallow memcpy copy (Day-1: confirm callee owns/unlinks).
+    auto* const link_host = static_cast<std::byte*>(moving_obj) + kLinkHostOffset;
+    cPointerTemplate<MovingObject> status_link{};
+    api_.link_ctor(&status_link);
+    api_.link_set(&status_link, link_host);
+    api_.status_ctor(out.status, dl_type, &status_link);
 
-    auto comm_link = makeObjectLink(moving_obj);
-    api_.dl_ctor(out.comm, comm_link, COMM_NET_FLAG_DATALINK, COMM_NET_FLAG_DATALINK,
+    cPointerTemplate<MovingObject> comm_link{};
+    api_.link_ctor(&comm_link);
+    api_.link_set(&comm_link, link_host);
+    api_.dl_ctor(out.comm, &comm_link, COMM_NET_FLAG_DATALINK, COMM_NET_FLAG_DATALINK,
                  out.transiver, dl_type, out.status);
 
     void* const vptr = *reinterpret_cast<void* const*>(out.comm);
@@ -637,27 +631,27 @@ bool DcsBridgeRuntime::attachNode(const TaggedBacnUnit& unit) {
     node.last_y = unit.y;
     node.last_z = unit.z;
 
+    // Attempt borrowing an existing Link-16 terminal (e.g., stock E-3A) BEFORE creating
+    // node.sadl so wCommunicator::getById cannot observe our own newly created SADL terminal.
+    const bool borrowed_l16 = tryBorrowLink16Terminal(
+        node.l16, node.object_id,
+        reinterpret_cast<void*>(&DcsBridgeRuntime::onLink16ReceiveThunk));
+
     if (!createOwnedTerminal(node.sadl, moving_obj, DATALINK_TYPE_SADL,
                              kSadlFreqHz, kSadlBwHz, node.object_id,
                              TxChannel::Sadl,
                              reinterpret_cast<void*>(&DcsBridgeRuntime::onSadlReceiveThunk))) {
+        destroyTerminal(node.l16);
         releaseSlot(*slot);
         return false;
     }
 
-    // Prefer borrowing an existing Link-16 terminal (e.g., stock E-3A) before creating an owned one.
-    const bool borrowed_l16 = tryBorrowLink16Terminal(
-        node.l16, node.object_id,
-        reinterpret_cast<void*>(&DcsBridgeRuntime::onLink16ReceiveThunk));
     if (!borrowed_l16) {
         if (wCommunicator::getById(node.object_id) != nullptr) {
             std::ostringstream oss;
-            oss << "Existing wCommunicator present on unit " << node.object_id
-                << " without borrowable Link-16 receive_msg; SADL-only attach skipped";
+            oss << "Note: existing non-Link16 wCommunicator present on unit " << node.object_id
+                << "; proceeding with owned Link-16 terminal (verify coexistence on Day-1)";
             dcsLog(oss.str());
-            destroyTerminal(node.sadl);
-            releaseSlot(*slot);
-            return false;
         }
         if (!createOwnedTerminal(
                 node.l16, moving_obj, DATALINK_TYPE_LINK16,
@@ -829,7 +823,16 @@ void DcsBridgeRuntime::step() {
     }
 
     for (ObjectID id : dead_ids) {
+        entity_cache_.erase(id);
         detachNode(id);
+    }
+
+    for (auto it = entity_cache_.begin(); it != entity_cache_.end();) {
+        if ((now_sec - it->second.last_seen_sec) > kRecipientStaleSec) {
+            it = entity_cache_.erase(it);
+        } else {
+            ++it;
+        }
     }
 
     core_.step(now_sec);
@@ -868,18 +871,6 @@ std::optional<EntityInfo> DcsBridgeRuntime::lookupSender(std::uint32_t object_id
     return std::nullopt;
 }
 
-bool DcsBridgeRuntime::shouldUseMailFallback() const noexcept {
-    switch (cfg_.mp_mail_fallback) {
-        case MpMailFallbackMode::ForceOn:
-            return true;
-        case MpMailFallbackMode::ForceOff:
-            return false;
-        case MpMailFallbackMode::Auto:
-            return is_multiplayer_;
-    }
-    return false;
-}
-
 bool DcsBridgeRuntime::passesHorizonCheck(double x1, double y1, double z1,
                                           double x2, double y2, double z2) noexcept {
     const double h1 = std::max(0.0, y1);
@@ -905,60 +896,81 @@ void DcsBridgeRuntime::send(std::uint32_t node_object_id, const TxEnvelope& env)
     TerminalHandle* term = (env.channel == TxChannel::Link16)
                                ? &it->second.l16
                                : &it->second.sadl;
-    if (term->comm != nullptr) {
-        api_.dl_send_msg(term->comm, scratch_tx_msg_);
+
+    // Auto uses dl_send_msg whenever term->comm != nullptr (no duplication) and falls back to
+    // wCommMail::sendDlnkMessage only when term->comm == nullptr. ForceOn always uses
+    // sendDlnkMessage; ForceOff never does.
+    const bool use_mail =
+        (cfg_.mp_mail_fallback == MpMailFallbackMode::ForceOn) ||
+        (cfg_.mp_mail_fallback == MpMailFallbackMode::Auto && term->comm == nullptr);
+
+    if (!use_mail) {
+        if (term->comm != nullptr) {
+            api_.dl_send_msg(term->comm, scratch_tx_msg_);
+        }
+        return;
     }
 
-    if (!shouldUseMailFallback()) {
-        return;
+    if (cfg_.mp_mail_los_check) {
+        bool any_in_horizon = false;
+        for (const auto& [target_id, ce] : entity_cache_) {
+            if (target_id == node_object_id || target_id == sender_id ||
+                ce.info.coalition != node.coalition ||
+                (current_model_time_ - ce.last_seen_sec) > kRecipientStaleSec) {
+                continue;
+            }
+            const bool band_match =
+                (env.channel == TxChannel::Link16) ? ce.seen_l16 : ce.seen_sadl;
+            if (band_match &&
+                passesHorizonCheck(node.last_x, node.last_y, node.last_z, ce.x, ce.y, ce.z)) {
+                any_in_horizon = true;
+                break;
+            }
+        }
+        if (!any_in_horizon) {
+            return;
+        }
     }
 
     const auto slot = static_cast<unsigned char>(env.channel);
-    bool sent_to_any = false;
-    for (const auto& [target_id, ce] : entity_cache_) {
-        if (target_id == node_object_id || target_id == sender_id ||
-            ce.info.coalition != node.coalition ||
-            (current_model_time_ - ce.last_seen_sec) > kRecipientStaleSec) {
-            continue;
-        }
-        const bool band_match =
-            (env.channel == TxChannel::Link16) ? ce.seen_l16 : ce.seen_sadl;
-        if (!band_match) {
-            continue;
-        }
-        if (cfg_.mp_mail_los_check &&
-            !passesHorizonCheck(node.last_x, node.last_y, node.last_z, ce.x, ce.y, ce.z)) {
-            continue;
-        }
-        wCommMail::sendDlnkMessage(target_id, slot, scratch_tx_msg_, 0);
-        sent_to_any = true;
-    }
-    if (!sent_to_any) {
-        wCommMail::sendDlnkMessage(sender_id, slot, scratch_tx_msg_, 0);
-    }
+    wCommMail::sendDlnkMessage(node_object_id, slot, scratch_tx_msg_, 0);
 }
 
 void __fastcall DcsBridgeRuntime::onLink16ReceiveThunk(void* self, const datalink_msg& msg) {
-    auto it = g_comm_dispatch.find(self);
-    if (it == g_comm_dispatch.end() || it->second.runtime == nullptr) {
-        return;
+    DispatchEntry entry{};
+    bool found = false;
+    try {
+        auto it = g_comm_dispatch.find(self);
+        if (it == g_comm_dispatch.end() || it->second.runtime == nullptr) {
+            return;
+        }
+        entry = it->second;
+        found = true;
+        entry.runtime->handleReceive(self, TxChannel::Link16, msg);
+    } catch (...) {
+        dcsLog("Exception caught in onLink16ReceiveThunk");
     }
-    const DispatchEntry entry = it->second;
-    entry.runtime->handleReceive(self, TxChannel::Link16, msg);
-    if (!entry.owning && entry.orig_fn != nullptr) {
+    if (found && !entry.owning && entry.orig_fn != nullptr) {
         using RecvFn = void(__fastcall*)(void*, const datalink_msg&);
         reinterpret_cast<RecvFn>(entry.orig_fn)(self, msg);
     }
 }
 
 void __fastcall DcsBridgeRuntime::onSadlReceiveThunk(void* self, const datalink_msg& msg) {
-    auto it = g_comm_dispatch.find(self);
-    if (it == g_comm_dispatch.end() || it->second.runtime == nullptr) {
-        return;
+    DispatchEntry entry{};
+    bool found = false;
+    try {
+        auto it = g_comm_dispatch.find(self);
+        if (it == g_comm_dispatch.end() || it->second.runtime == nullptr) {
+            return;
+        }
+        entry = it->second;
+        found = true;
+        entry.runtime->handleReceive(self, TxChannel::Sadl, msg);
+    } catch (...) {
+        dcsLog("Exception caught in onSadlReceiveThunk");
     }
-    const DispatchEntry entry = it->second;
-    entry.runtime->handleReceive(self, TxChannel::Sadl, msg);
-    if (!entry.owning && entry.orig_fn != nullptr) {
+    if (found && !entry.owning && entry.orig_fn != nullptr) {
         using RecvFn = void(__fastcall*)(void*, const datalink_msg&);
         reinterpret_cast<RecvFn>(entry.orig_fn)(self, msg);
     }

@@ -96,7 +96,7 @@ public:
 namespace dcs_bridge {
 namespace {
 
-constexpr std::size_t kMaxLogChars = 512u;
+constexpr std::size_t kMaxLogChars = 450u;
 constexpr int kMaxSadlScanCols = 64;
 constexpr double kGeoToleranceDeg = 0.01;
 constexpr double kAltToleranceFt = 5.0;
@@ -381,12 +381,20 @@ bool extractGroundCoordsFallback(const std::vector<std::string_view>& cols,
 }  // namespace
 
 void dcsLog(std::string_view message) noexcept {
-    if (GetModuleHandleW(L"edCore.dll") == nullptr) {
+    if (GetModuleHandleW(L"edCore.dll") == nullptr || message.empty()) {
         return;
     }
-    const std::size_t len = std::min(message.size(), kMaxLogChars);
-    std::string line(message.substr(0u, len));
-    ed_log("[DatalinkBridge] %s", line.c_str());
+    std::size_t offset = 0u;
+    while (offset < message.size()) {
+        const std::size_t chunk_len = std::min(message.size() - offset, kMaxLogChars);
+        try {
+            std::string line(message.substr(offset, chunk_len));
+            ed_log("[DatalinkBridge] %s", line.c_str());
+        } catch (...) {
+            break;
+        }
+        offset += chunk_len;
+    }
 }
 
 void DcsCodecAdapter::resetEdString(ed::string& dst) noexcept {
@@ -445,6 +453,11 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         return false;
     }
 
+    auto emitSubTest = [&report](const std::string& line) {
+        dcsLog(line);
+        report << line << "; ";
+    };
+
     // 1. SADL packAirPPLI -> parse -> sentinel field map discovery
     {
         assignEdString(scratch_arg0_, kSentinelSrcTn);
@@ -474,8 +487,10 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         const bool acc_ok = parsed && verifySadlParserAccessors(
             csv, &SADL_msgsParser::J2_2::getIdx, &SADL_msgsParser::J2_2::getLastIdx, detail);
         j2_2_map_ = map;
-        report << "SADL.J2_2(rc=" << rc << ",ok=" << (map.valid && acc_ok)
-               << "," << detail << ",csv=\"" << csv << "\"); ";
+        std::ostringstream sub;
+        sub << "SADL.J2_2(rc=" << rc << ",ok=" << (map.valid && acc_ok)
+            << "," << detail << ",csv=\"" << csv << "\")";
+        emitSubTest(sub.str());
         all_ok = all_ok && map.valid && acc_ok;
     }
 
@@ -510,8 +525,10 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         const bool acc_ok = parsed && verifySadlParserAccessors(
             csv, &SADL_msgsParser::J3_2::getIdx, &SADL_msgsParser::J3_2::getLastIdx, detail);
         j3_2_map_ = map;
-        report << "SADL.J3_2(rc=" << rc << ",ok=" << (map.valid && acc_ok)
-               << "," << detail << ",csv=\"" << csv << "\"); ";
+        std::ostringstream sub;
+        sub << "SADL.J3_2(rc=" << rc << ",ok=" << (map.valid && acc_ok)
+            << "," << detail << ",csv=\"" << csv << "\")";
+        emitSubTest(sub.str());
         all_ok = all_ok && map.valid && acc_ok;
     }
 
@@ -542,8 +559,10 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         const bool acc_ok = parsed && verifySadlParserAccessors(
             csv, &SADL_msgsParser::K05_01::getIdx, &SADL_msgsParser::K05_01::getLastIdx, detail);
         k05_01_map_ = map;
-        report << "SADL.K05_01(rc=" << rc << ",ok=" << (map.valid && acc_ok)
-               << "," << detail << ",csv=\"" << csv << "\"); ";
+        std::ostringstream sub;
+        sub << "SADL.K05_01(rc=" << rc << ",ok=" << (map.valid && acc_ok)
+            << "," << detail << ",csv=\"" << csv << "\")";
+        emitSubTest(sub.str());
         all_ok = all_ok && map.valid && acc_ok;
     }
 
@@ -567,14 +586,20 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         const bool acc_ok = parsed && verifySadlParserAccessors(
             csv, &SADL_msgsParser::J12_6::getIdx, &SADL_msgsParser::J12_6::getLastIdx, detail);
         j12_6_map_ = map;
-        report << "SADL.J12_6(rc=" << rc << ",ok=" << (map.valid && acc_ok)
-               << "," << detail << ",csv=\"" << csv << "\"); ";
+        std::ostringstream sub;
+        sub << "SADL.J12_6(rc=" << rc << ",ok=" << (map.valid && acc_ok)
+            << "," << detail << ",csv=\"" << csv << "\")";
+        emitSubTest(sub.str());
         all_ok = all_ok && map.valid && acc_ok;
     }
 
     // Log J3.5 / J12.0 parser bounds for Day-1 verification.
-    report << "SADL.J3_5.lastIdx=" << SADL_msgsParser::J3_5::getLastIdx()
-           << ",J12_0.lastIdx=" << SADL_msgsParser::J12_0::getLastIdx() << "; ";
+    {
+        std::ostringstream sub;
+        sub << "SADL.J3_5.lastIdx=" << SADL_msgsParser::J3_5::getLastIdx()
+            << ",J12_0.lastIdx=" << SADL_msgsParser::J12_0::getLastIdx();
+        emitSubTest(sub.str());
+    }
 
     // 5. TADIL_J packAirPPLI -> msgParser::parse -> unpackAirPPLI
     {
@@ -607,9 +632,11 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
             nearValue(out.motion.speed_knots, kSentinelSpeedKt, kSpeedToleranceKt) &&
             out.motion.object_id == kSentinelObjectId &&
             out.track_number == kSentinelL16Tn;
-        report << "L16.J16(packRc=" << pack_rc << ",kind=" << msg_kind
-               << ",unpackRc=" << unpack_rc << ",ok=" << rt_ok
-               << ",csv=\"" << csv << "\"); ";
+        std::ostringstream sub;
+        sub << "L16.J16(packRc=" << pack_rc << ",kind=" << msg_kind
+            << ",unpackRc=" << unpack_rc << ",ok=" << rt_ok
+            << ",csv=\"" << csv << "\")";
+        emitSubTest(sub.str());
         all_ok = all_ok && rt_ok;
     }
 
@@ -627,18 +654,20 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
             parsed && msg_kind == 23 &&
             nearValue(trk.motion.latitude_deg, kSentinelLat, kGeoToleranceDeg) &&
             nearValue(trk.motion.longitude_deg, kSentinelLon, kGeoToleranceDeg);
-        report << "L16.J23Probe(kind=" << msg_kind << ",unpackRc=" << unpack_rc
-               << ",ok=" << j23_ok
-               << ",alt=" << trk.motion.altitude_ft
-               << ",objId=" << trk.motion.object_id
-               << ",col12Sent=259,trailHex=" << formatHexBytes(trk.trailing, 16u) << ")";
+        std::ostringstream sub;
+        sub << "L16.J23Probe(kind=" << msg_kind << ",unpackRc=" << unpack_rc
+            << ",ok=" << j23_ok
+            << ",alt=" << trk.motion.altitude_ft
+            << ",objId=" << trk.motion.object_id
+            << ",col12Sent=259,trailHex=" << formatHexBytes(trk.trailing, 16u) << ")";
+        emitSubTest(sub.str());
         all_ok = all_ok && j23_ok;
     }
 
     self_test_passed_ = all_ok;
     out_report = (all_ok ? "CodecSelfTest PASS: " : "CodecSelfTest FAIL - bridging disabled: ") +
                  report.str();
-    dcsLog(out_report);
+    dcsLog(all_ok ? "CodecSelfTest PASS" : "CodecSelfTest FAIL - bridging disabled");
     return all_ok;
 }
 

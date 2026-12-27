@@ -1,5 +1,6 @@
 #include "bridge_config.hpp"
 #include "bridge_types.hpp"
+#include "dcs_codec_adapter.hpp"
 #include "rf_bridge_node.hpp"
 
 #include "dcs_sdk_abi.hpp"
@@ -119,83 +120,107 @@ void readMailFallbackMode(lua_State* L, int tbl_idx, dcs_bridge::MpMailFallbackM
 }
 
 int l_on_mission_start(lua_State* L) {
-    const bool is_mp = (lua_gettop(L) >= 1 && lua_type(L, 1) == kLuaTBoolean &&
-                        lua_toboolean(L, 1) != 0);
-    g_runtime.onMissionStart(is_mp);
+    try {
+        const bool is_mp = (lua_gettop(L) >= 1 && lua_type(L, 1) == kLuaTBoolean &&
+                            lua_toboolean(L, 1) != 0);
+        g_runtime.onMissionStart(is_mp);
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua on_mission_start");
+    }
     return 0;
 }
 
 int l_on_mission_stop(lua_State* /*L*/) {
-    g_runtime.onMissionStop();
+    try {
+        g_runtime.onMissionStop();
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua on_mission_stop");
+    }
     return 0;
 }
 
 int l_sync_bacn_units(lua_State* L) {
-    if (lua_gettop(L) < 1 || lua_type(L, 1) != kLuaTTable) {
-        return 0;
-    }
-
-    std::vector<dcs_bridge::TaggedBacnUnit> units;
-    lua_pushnil(L);
-    while (lua_next(L, 1) != 0) {
-        if (lua_type(L, -1) == kLuaTTable) {
-            const int entry_idx = lua_gettop(L);
-            dcs_bridge::TaggedBacnUnit unit{};
-            readUintField(L, entry_idx, "id", unit.object_id);
-            readDoubleField(L, entry_idx, "x", unit.x);
-            readDoubleField(L, entry_idx, "y", unit.y);
-            readDoubleField(L, entry_idx, "z", unit.z);
-            readIntField(L, entry_idx, "coalition", unit.coalition);
-            if (unit.object_id != 0u &&
-                std::isfinite(unit.x) && std::isfinite(unit.y) && std::isfinite(unit.z)) {
-                units.push_back(unit);
-            }
+    try {
+        if (lua_gettop(L) < 1 || lua_type(L, 1) != kLuaTTable) {
+            return 0;
         }
-        luaPop(L, 1);  // Pop value, keep key for next lua_next call.
-    }
 
-    g_runtime.syncBacnUnits(units);
+        std::vector<dcs_bridge::TaggedBacnUnit> units;
+        lua_pushnil(L);
+        while (lua_next(L, 1) != 0) {
+            if (lua_type(L, -1) == kLuaTTable) {
+                const int entry_idx = lua_gettop(L);
+                dcs_bridge::TaggedBacnUnit unit{};
+                readUintField(L, entry_idx, "id", unit.object_id);
+                readDoubleField(L, entry_idx, "x", unit.x);
+                readDoubleField(L, entry_idx, "y", unit.y);
+                readDoubleField(L, entry_idx, "z", unit.z);
+                readIntField(L, entry_idx, "coalition", unit.coalition);
+                if (unit.object_id != 0u &&
+                    std::isfinite(unit.x) && std::isfinite(unit.y) && std::isfinite(unit.z)) {
+                    units.push_back(unit);
+                }
+            }
+            luaPop(L, 1);  // Pop value, keep key for next lua_next call.
+        }
+
+        g_runtime.syncBacnUnits(units);
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua sync_bacn_units");
+    }
     return 0;
 }
 
 int l_notify_mission_hook_unavailable(lua_State* /*L*/) {
-    g_runtime.runOneTimeSpFallbackScan();
+    try {
+        g_runtime.runOneTimeSpFallbackScan();
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua notify_mission_hook_unavailable");
+    }
     return 0;
 }
 
 int l_step(lua_State* /*L*/) {
-    g_runtime.step();
+    try {
+        g_runtime.step();
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua step");
+    }
     return 0;
 }
 
 int l_configure(lua_State* L) {
-    if (lua_gettop(L) < 1 || lua_type(L, 1) != kLuaTTable) {
-        return 0;
+    try {
+        if (lua_gettop(L) < 1 || lua_type(L, 1) != kLuaTTable) {
+            return 0;
+        }
+        dcs_bridge::BridgeConfig cfg = g_runtime.config();
+        readStringField(L, 1, "tag_token", cfg.tag_token);
+        readDoubleField(L, 1, "step_interval_sec", cfg.step_interval_sec);
+        readDoubleField(L, 1, "track_expiry_sec", cfg.track_expiry_sec);
+        readDoubleField(L, 1, "mini_spi_expiry_sec", cfg.mini_spi_expiry_sec);
+        readDoubleField(L, 1, "heartbeat_cadence_sec", cfg.heartbeat_cadence_sec);
+        readDoubleField(L, 1, "ppli_cadence_sec", cfg.ppli_cadence_sec);
+        readDoubleField(L, 1, "air_contact_cadence_sec", cfg.air_contact_cadence_sec);
+        readDoubleField(L, 1, "mini_spi_cadence_sec", cfg.mini_spi_cadence_sec);
+        readDoubleField(L, 1, "status_cadence_sec", cfg.status_cadence_sec);
+        readDoubleField(L, 1, "hostile_ground_cadence_sec", cfg.hostile_ground_cadence_sec);
+        readDoubleField(L, 1, "friendly_ground_cadence_sec", cfg.friendly_ground_cadence_sec);
+        readIntField(L, 1, "max_friendly_ground_groups", cfg.max_friendly_ground_groups);
+        readIntField(L, 1, "max_air_tracks", cfg.max_air_tracks);
+        readIntField(L, 1, "max_tx_msgs_per_sec", cfg.max_tx_msgs_per_sec);
+        readIntField(L, 1, "max_tx_burst_per_tick", cfg.max_tx_burst_per_tick);
+        readBoolField(L, 1, "allow_human_relay", cfg.allow_human_relay);
+        readBoolField(L, 1, "allow_unsafe_mp_fallback", cfg.allow_unsafe_mp_fallback);
+        readMailFallbackMode(L, 1, cfg.mp_mail_fallback);
+        readBoolField(L, 1, "mp_mail_los_check", cfg.mp_mail_los_check);
+        readBoolField(L, 1, "log_j91_diagnostics", cfg.log_j91_diagnostics);
+        readIntField(L, 1, "lock_field_index", cfg.lock_field_index);
+        readUintField(L, 1, "lock_field_mask", cfg.lock_field_mask);
+        g_runtime.configure(cfg);
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua configure");
     }
-    dcs_bridge::BridgeConfig cfg = g_runtime.config();
-    readStringField(L, 1, "tag_token", cfg.tag_token);
-    readDoubleField(L, 1, "step_interval_sec", cfg.step_interval_sec);
-    readDoubleField(L, 1, "track_expiry_sec", cfg.track_expiry_sec);
-    readDoubleField(L, 1, "mini_spi_expiry_sec", cfg.mini_spi_expiry_sec);
-    readDoubleField(L, 1, "heartbeat_cadence_sec", cfg.heartbeat_cadence_sec);
-    readDoubleField(L, 1, "ppli_cadence_sec", cfg.ppli_cadence_sec);
-    readDoubleField(L, 1, "air_contact_cadence_sec", cfg.air_contact_cadence_sec);
-    readDoubleField(L, 1, "mini_spi_cadence_sec", cfg.mini_spi_cadence_sec);
-    readDoubleField(L, 1, "status_cadence_sec", cfg.status_cadence_sec);
-    readDoubleField(L, 1, "hostile_ground_cadence_sec", cfg.hostile_ground_cadence_sec);
-    readDoubleField(L, 1, "friendly_ground_cadence_sec", cfg.friendly_ground_cadence_sec);
-    readIntField(L, 1, "max_friendly_ground_groups", cfg.max_friendly_ground_groups);
-    readIntField(L, 1, "max_air_tracks", cfg.max_air_tracks);
-    readIntField(L, 1, "max_tx_msgs_per_sec", cfg.max_tx_msgs_per_sec);
-    readIntField(L, 1, "max_tx_burst_per_tick", cfg.max_tx_burst_per_tick);
-    readBoolField(L, 1, "allow_human_relay", cfg.allow_human_relay);
-    readBoolField(L, 1, "allow_unsafe_mp_fallback", cfg.allow_unsafe_mp_fallback);
-    readMailFallbackMode(L, 1, cfg.mp_mail_fallback);
-    readBoolField(L, 1, "mp_mail_los_check", cfg.mp_mail_los_check);
-    readBoolField(L, 1, "log_j91_diagnostics", cfg.log_j91_diagnostics);
-    readIntField(L, 1, "lock_field_index", cfg.lock_field_index);
-    readUintField(L, 1, "lock_field_mask", cfg.lock_field_mask);
-    g_runtime.configure(cfg);
     return 0;
 }
 
@@ -205,23 +230,28 @@ void setStatField(lua_State* L, const char* key, std::uint64_t val) {
 }
 
 int l_get_stats(lua_State* L) {
-    const dcs_bridge::BridgeStats& s = g_runtime.stats();
-    lua_createtable(L, 0, 14);
-    setStatField(L, "active_nodes", s.active_nodes);
-    setStatField(L, "rx_l16", s.rx_l16);
-    setStatField(L, "rx_sadl", s.rx_sadl);
-    setStatField(L, "tx_l16", s.tx_l16);
-    setStatField(L, "tx_sadl", s.tx_sadl);
-    setStatField(L, "dropped_coalition", s.dropped_coalition);
-    setStatField(L, "dropped_neutral", s.dropped_neutral);
-    setStatField(L, "dropped_echo", s.dropped_echo);
-    setStatField(L, "dropped_malformed_j91", s.dropped_malformed_j91);
-    setStatField(L, "dropped_friendly_track", s.dropped_friendly_track);
-    setStatField(L, "dropped_group_cap", s.dropped_group_cap);
-    setStatField(L, "dropped_air_track_cap", s.dropped_air_track_cap);
-    setStatField(L, "dropped_tx_budget", s.dropped_tx_budget);
-    setStatField(L, "dropped_dead_unit", s.dropped_dead_unit);
-    return 1;
+    try {
+        const dcs_bridge::BridgeStats& s = g_runtime.stats();
+        lua_createtable(L, 0, 14);
+        setStatField(L, "active_nodes", s.active_nodes);
+        setStatField(L, "rx_l16", s.rx_l16);
+        setStatField(L, "rx_sadl", s.rx_sadl);
+        setStatField(L, "tx_l16", s.tx_l16);
+        setStatField(L, "tx_sadl", s.tx_sadl);
+        setStatField(L, "dropped_coalition", s.dropped_coalition);
+        setStatField(L, "dropped_neutral", s.dropped_neutral);
+        setStatField(L, "dropped_echo", s.dropped_echo);
+        setStatField(L, "dropped_malformed_j91", s.dropped_malformed_j91);
+        setStatField(L, "dropped_friendly_track", s.dropped_friendly_track);
+        setStatField(L, "dropped_group_cap", s.dropped_group_cap);
+        setStatField(L, "dropped_air_track_cap", s.dropped_air_track_cap);
+        setStatField(L, "dropped_tx_budget", s.dropped_tx_budget);
+        setStatField(L, "dropped_dead_unit", s.dropped_dead_unit);
+        return 1;
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua get_stats");
+        return 0;
+    }
 }
 
 void registerFn(lua_State* L, const char* name, lua_CFunction fn) {
