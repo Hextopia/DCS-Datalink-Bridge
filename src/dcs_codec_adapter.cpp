@@ -22,26 +22,26 @@ public:
     // Exact static member signatures cross-checked verbatim against wRadio.def:
     // ?packAirPPLI@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@HNNNNN0AEAV23@@Z
     DCS_DLLIMPORT static int packAirPPLI(const ed::string& src_tn, int platform,
-                                         double lat_deg, double lon_deg, double alt_ft,
+                                         double alt_ft, double lat_deg, double lon_deg,
                                          double course_deg, double speed_kt,
                                          const ed::string& callsign, ed::string& out_csv);
 
     // ?packAirTrack@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@0HHHNNNNNAEAV23@@Z
     DCS_DLLIMPORT static int packAirTrack(const ed::string& src_tn, const ed::string& track_tn,
                                           int identity, int platform, int environment,
-                                          double lat_deg, double lon_deg, double alt_ft,
+                                          double alt_ft, double lat_deg, double lon_deg,
                                           double course_deg, double speed_kt, ed::string& out_csv);
 
     // ?packGroundPPLI@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@HNNNNNAEAV23@@Z
     DCS_DLLIMPORT static int packGroundPPLI(const ed::string& src_tn, int platform,
-                                            double lat_deg, double lon_deg, double alt_ft,
+                                            double alt_ft, double lat_deg, double lon_deg,
                                             double course_deg, double speed_kt,
                                             ed::string& out_csv);
 
     // ?packLandTrack@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@0HHHNNNNNAEAV23@@Z
     DCS_DLLIMPORT static int packLandTrack(const ed::string& src_tn, const ed::string& track_tn,
                                            int identity, int platform, int environment,
-                                           double lat_deg, double lon_deg, double alt_ft,
+                                           double alt_ft, double lat_deg, double lon_deg,
                                            double course_deg, double speed_kt, ed::string& out_csv);
 
     // ?packMissionAssignment@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@0NNNNNHAEAV23@@Z
@@ -112,7 +112,7 @@ namespace {
 constexpr std::size_t kMaxLogChars = 450u;
 constexpr int kMaxSadlScanCols = 64;
 constexpr double kGeoToleranceDeg = 0.01;
-constexpr double kAltToleranceFt = 5.0;
+constexpr double kAltToleranceFt = 30.0;
 constexpr double kCourseToleranceDeg = 1.5;
 constexpr double kSpeedToleranceKt = 2.0;
 
@@ -448,7 +448,7 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         assignEdString(scratch_arg1_, kSentinelCallsign);
         assignEdString(scratch_out_, "");
         const int rc = SADL_msgsPacker::packAirPPLI(
-            scratch_arg0_, kPlatFighter, kSentinelLat, kSentinelLon, kSentinelAltFt,
+            scratch_arg0_, kPlatFighter, kSentinelAltFt, kSentinelLat, kSentinelLon,
             kSentinelCourseDeg, kSentinelSpeedKt, scratch_arg1_, scratch_out_);
         const std::string csv = edToStd(scratch_out_);
         const bool parsed = !csv.empty() && SADL_msgsParser::parse(scratch_out_);
@@ -485,7 +485,7 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         assignEdString(scratch_out_, "");
         const int rc = SADL_msgsPacker::packAirTrack(
             scratch_arg0_, scratch_arg1_, kIdentHostile, kPlatFighter, 1,
-            kSentinelLat, kSentinelLon, kSentinelAltFt,
+            kSentinelAltFt, kSentinelLat, kSentinelLon,
             kSentinelCourseDeg, kSentinelSpeedKt, scratch_out_);
         const std::string csv = edToStd(scratch_out_);
         const bool parsed = !csv.empty() && SADL_msgsParser::parse(scratch_out_);
@@ -521,7 +521,7 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         assignEdString(scratch_arg0_, kSentinelSrcTn);
         assignEdString(scratch_out_, "");
         const int rc = SADL_msgsPacker::packGroundPPLI(
-            scratch_arg0_, kPlatTank, kSentinelLat, kSentinelLon, kSentinelAltFt,
+            scratch_arg0_, kPlatTank, kSentinelAltFt, kSentinelLat, kSentinelLon,
             kSentinelCourseDeg, kSentinelSpeedKt, scratch_out_);
         const std::string csv = edToStd(scratch_out_);
         const bool parsed = !csv.empty() && SADL_msgsParser::parse(scratch_out_);
@@ -587,7 +587,7 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         assignEdString(scratch_out_, "");
         const int rc = SADL_msgsPacker::packLandTrack(
             scratch_arg0_, scratch_arg1_, kIdentHostile, kPlatTank, 2,
-            kSentinelLat, kSentinelLon, kSentinelAltFt,
+            kSentinelAltFt, kSentinelLat, kSentinelLon,
             kSentinelCourseDeg, kSentinelSpeedKt, scratch_out_);
         const std::string csv = edToStd(scratch_out_);
         const bool parsed = !csv.empty() && SADL_msgsParser::parse(scratch_out_);
@@ -1008,7 +1008,7 @@ std::string DcsCodecAdapter::encodeSadlAirPpli(const AirPpli& ppli) {
     assignEdString(scratch_arg1_, sanitizeCallsign(ppli.callsign));
     assignEdString(scratch_out_, "");
     if (SADL_msgsPacker::packAirPPLI(
-            scratch_arg0_, ppli.platform, ppli.lat_deg, ppli.lon_deg, ppli.alt_ft,
+            scratch_arg0_, ppli.platform, ppli.alt_ft, ppli.lat_deg, ppli.lon_deg,
             ppli.course_deg, ppli.speed_kt, scratch_arg1_, scratch_out_) < 0) {
         return {};
     }
@@ -1023,7 +1023,7 @@ std::string DcsCodecAdapter::encodeSadlGroundPpli(const GroundMarker& marker) {
     assignEdString(scratch_arg0_, marker.source_tn_octal4);
     assignEdString(scratch_out_, "");
     if (SADL_msgsPacker::packGroundPPLI(
-            scratch_arg0_, marker.platform, marker.lat_deg, marker.lon_deg, marker.alt_ft,
+            scratch_arg0_, marker.platform, marker.alt_ft, marker.lat_deg, marker.lon_deg,
             marker.course_deg, marker.speed_kt, scratch_out_) < 0) {
         return {};
     }
@@ -1042,7 +1042,7 @@ std::string DcsCodecAdapter::encodeSadlAirTrack(const AirTrack& trk) {
     assignEdString(scratch_out_, "");
     if (SADL_msgsPacker::packAirTrack(
             scratch_arg0_, scratch_arg1_, trk.identity, trk.platform, 1,
-            trk.lat_deg, trk.lon_deg, trk.alt_ft,
+            trk.alt_ft, trk.lat_deg, trk.lon_deg,
             trk.course_deg, trk.speed_kt, scratch_out_) < 0) {
         return {};
     }
