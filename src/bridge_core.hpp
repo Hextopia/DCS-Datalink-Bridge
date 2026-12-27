@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace dcs_bridge {
 
@@ -107,6 +108,10 @@ private:
 
     struct CoalitionState {
         CoalitionEchoRegistry echo;
+        std::unordered_set<std::uint32_t> native_sadl_tns;
+        std::unordered_map<std::uint32_t, std::uint32_t> fallback_sender_sadl_tns;
+        std::unordered_map<std::uint32_t, std::uint32_t> fallback_track_sadl_tns;
+        std::uint32_t next_fallback_sadl_tn = 06777u;
     };
 
     struct NodeState {
@@ -130,8 +135,12 @@ private:
         void clearDynamicState(double initial_tokens) noexcept;
     };
 
+    void checkAndResetForTimeRewind(double now_sec);
     void resetForTimeRewind();
     CoalitionState& coalitionState(int coalition);
+    std::optional<std::uint32_t> allocFallbackSadlTn(
+        CoalitionState& coal, std::unordered_map<std::uint32_t, std::uint32_t>& map,
+        std::uint32_t decimal_id);
     void expireNodeState(NodeState& node, double now_sec);
     void recordAwacsDonor(NodeState& node, std::uint32_t sender_id, std::uint32_t stn5,
                           double now_sec);

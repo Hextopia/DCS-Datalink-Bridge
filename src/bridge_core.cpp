@@ -18,6 +18,9 @@ constexpr double kTokenEpsilon = 1e-9;
 constexpr double kDiagLogMinIntervalSec = 2.0;
 constexpr int kDefaultA10FuelPercent = 100;
 constexpr std::uint64_t kHostileStableKeyBit = 1ull << 63;
+constexpr std::uint32_t kFallbackSadlTnMin = 04001u;
+constexpr std::uint32_t kFallbackSadlTnMax = 06777u;
+constexpr std::uint32_t kFallbackSadlPoolSize = kFallbackSadlTnMax - kFallbackSadlTnMin + 1u;
 
 bool isDue(const std::optional<double>& last_tx_sec, double now_sec, double cadence_sec) noexcept {
     return !last_tx_sec.has_value() || (now_sec - *last_tx_sec) >= (cadence_sec - kCadenceEpsilonSec);
@@ -151,11 +154,15 @@ void BridgeCore::removeNode(std::uint32_t object_id) {
     stats_.active_nodes = static_cast<std::uint64_t>(nodes_.size());
 }
 
-void BridgeCore::resetForTimeRewind() {
-    for (auto& [coalition, state] : coalitions_) {
-        (void)coalition;
-        state.echo.clear();
+void BridgeCore::checkAndResetForTimeRewind(double now_sec) {
+    if (has_last_step_ && now_sec < last_step_sec_) {
+        resetForTimeRewind();
+        last_step_sec_ = now_sec;
     }
+}
+
+void BridgeCore::resetForTimeRewind() {
+    coalitions_.clear();
     const double initial_tokens = static_cast<double>(cfg_.max_tx_burst_per_tick);
     for (auto& [id, node] : nodes_) {
         (void)id;
@@ -167,6 +174,32 @@ void BridgeCore::resetForTimeRewind() {
 
 BridgeCore::CoalitionState& BridgeCore::coalitionState(int coalition) {
     return coalitions_[coalition];
+}
+
+std::optional<std::uint32_t> BridgeCore::allocFallbackSadlTn(
+    CoalitionState& coal, std::unordered_map<std::uint32_t, std::uint32_t>& map,
+    std::uint32_t decimal_id) {
+    if (const auto it = map.find(decimal_id); it != map.end()) {
+        return it->second;
+    }
+
+    std::uint32_t candidate = coal.next_fallback_sadl_tn;
+    if (candidate < kFallbackSadlTnMin || candidate > kFallbackSadlTnMax) {
+        candidate = kFallbackSadlTnMax;
+    }
+    for (std::uint32_t i = 0u; i < kFallbackSadlPoolSize; ++i) {
+        const std::uint32_t next = (candidate == kFallbackSadlTnMin)
+                                       ? kFallbackSadlTnMax
+                                       : (candidate - 1u);
+        if (!coal.native_sadl_tns.contains(candidate) && !coal.echo.isEchoSadlTn(candidate)) {
+            coal.next_fallback_sadl_tn = next;
+            coal.echo.recordBridgedSadlTn(candidate);
+            map.emplace(decimal_id, candidate);
+            return candidate;
+        }
+        candidate = next;
+    }
+    return std::nullopt;
 }
 
 void BridgeCore::expireNodeState(NodeState& node, double now_sec) {
@@ -288,7 +321,7 @@ std::optional<std::uint32_t> BridgeCore::resolveFighterSadlTn(
     if (sender_stn5.has_value()) {
         return coal.echo.mapL16ToSadlTn(*sender_stn5, false);
     }
-    return coal.echo.mapL16ToSadlTn(sender_id, false);
+    return allocFallbackSadlTn(coal, coal.fallback_sender_sadl_tns, sender_id);
 }
 
 void BridgeCore::onLink16Message(std::uint32_t node_object_id, std::uint32_t sender_id,
@@ -297,6 +330,7 @@ void BridgeCore::onLink16Message(std::uint32_t node_object_id, std::uint32_t sen
     if (node_it == nodes_.end() || !std::isfinite(now_sec)) {
         return;
     }
+    checkAndResetForTimeRewind(now_sec);
     NodeState& node = node_it->second;
     ++stats_.rx_l16;
 
@@ -377,6 +411,16 @@ void BridgeCore::handleLink16Ppli(NodeState& node, CoalitionState& coal, std::ui
     const std::uint32_t effective_object_id = ppli.object_id != 0u ? ppli.object_id : sender_id;
     node.sender_id_to_l16_stn[sender_id] = *stn5;
     node.sender_id_to_l16_stn[effective_object_id] = *stn5;
+    const std::string mapped_tn4 = formatOctal4(*sadl_tn4);
+    if (const auto spi_it = node.mini_spis.find(sender_id); spi_it != node.mini_spis.end()) {
+        spi_it->second.spi.fighter_sadl_tn_octal4 = mapped_tn4;
+    }
+    if (effective_object_id != sender_id) {
+        if (const auto spi_it = node.mini_spis.find(effective_object_id);
+            spi_it != node.mini_spis.end()) {
+            spi_it->second.spi.fighter_sadl_tn_octal4 = mapped_tn4;
+        }
+    }
 
     int platform = (ppli.platform != 0) ? ppli.platform : kPlatFighter;
     if (const auto type_it = node.platform_specific_types.find(*stn5);
@@ -386,7 +430,7 @@ void BridgeCore::handleLink16Ppli(NodeState& node, CoalitionState& coal, std::ui
     }
 
     auto& entry = node.l16_pplis[*stn5];
-    entry.ppli.tn_octal = formatOctal4(*sadl_tn4);
+    entry.ppli.tn_octal = mapped_tn4;
     entry.ppli.platform = platform;
     entry.ppli.lat_deg = ppli.lat_deg;
     entry.ppli.lon_deg = ppli.lon_deg;
@@ -411,7 +455,10 @@ void BridgeCore::handleLink16Status(NodeState& node, CoalitionState& coal, std::
     }
 
     node.platform_specific_types[*stn5] = PlatformTypeEntry{status.air_specific_type, now_sec};
-    if (sender_info.is_awacs || status.air_specific_type == kAirSpecificE3) {
+    const auto mapped_it = node.sender_id_to_l16_stn.find(sender_id);
+    const bool sender_owns_stn =
+        mapped_it != node.sender_id_to_l16_stn.end() && mapped_it->second == *stn5;
+    if (sender_info.is_awacs || (status.air_specific_type == kAirSpecificE3 && sender_owns_stn)) {
         recordAwacsDonor(node, sender_id, *stn5, now_sec);
     }
     if (const auto ppli_it = node.l16_pplis.find(*stn5); ppli_it != node.l16_pplis.end()) {
@@ -479,50 +526,52 @@ void BridgeCore::handleLink16AirTrack(NodeState& node, CoalitionState& coal,
         return (now_sec - e.last_seen_sec) >= cfg_.track_expiry_sec;
     });
 
+    const bool is_j91 = track.is_j91_fighter_donor;
+    const bool lock_active = is_j91 && isLockFieldActive(track);
+    const double spi_lat = track.lat_deg;
+    const double spi_lon = track.lon_deg;
+    const double spi_alt = track.alt_ft;
+    const auto fighter_tn4 = resolveFighterSadlTn(coal, node, sender_id, sender_stn5);
+
     const std::uint64_t track_key = track_tn5.has_value()
                                         ? (static_cast<std::uint64_t>(*track_tn5) << 1)
                                         : ((static_cast<std::uint64_t>(track.object_id) << 1) | 1ull);
     const bool exists = node.l16_air_tracks.contains(track_key);
     if (!exists && static_cast<int>(node.l16_air_tracks.size()) >= cfg_.max_air_tracks) {
         ++stats_.dropped_air_track_cap;
-        return;
-    }
-
-    const std::uint32_t raw_track_id = track_tn5.value_or(track.object_id);
-    const auto sadl_track_tn4 = coal.echo.mapL16ToSadlTn(raw_track_id, true);
-    if (!sadl_track_tn4.has_value()) {
-        return;
-    }
-
-    std::string mapped_sender_tn4;
-    if (const auto fighter_tn4 = resolveFighterSadlTn(coal, node, sender_id, sender_stn5);
-        fighter_tn4.has_value()) {
-        mapped_sender_tn4 = formatOctal4(*fighter_tn4);
-    } else if (const auto own_tn4 = bridgeOwnshipSadlTn(node.desc.slot); own_tn4.has_value()) {
-        mapped_sender_tn4 = formatOctal4(*own_tn4);
-    }
-
-    auto& entry = node.l16_air_tracks[track_key];
-    entry.track = std::move(track);
-    entry.track.sender_tn_octal = mapped_sender_tn4;
-    entry.track.track_tn_octal = formatOctal4(*sadl_track_tn4);
-    if (entry.track.platform == 0) {
-        entry.track.platform = kPlatFighter;
-    }
-    entry.last_seen_sec = now_sec;
-
-    if (entry.track.is_j91_fighter_donor && isLockFieldActive(entry.track)) {
-        const auto fighter_tn4 = resolveFighterSadlTn(coal, node, sender_id, sender_stn5);
-        if (fighter_tn4.has_value()) {
-            auto& spi_entry = node.mini_spis[*fighter_tn4];
-            if (spi_entry.spi.fighter_sadl_tn_octal4.empty() ||
-                now_sec >= spi_entry.last_seen_sec) {
-                spi_entry.spi.fighter_sadl_tn_octal4 = formatOctal4(*fighter_tn4);
-                spi_entry.spi.lat_deg = entry.track.lat_deg;
-                spi_entry.spi.lon_deg = entry.track.lon_deg;
-                spi_entry.spi.alt_ft = entry.track.alt_ft;
-                spi_entry.last_seen_sec = now_sec;
+    } else {
+        const auto sadl_track_tn4 =
+            track_tn5.has_value()
+                ? coal.echo.mapL16ToSadlTn(*track_tn5, true)
+                : allocFallbackSadlTn(coal, coal.fallback_track_sadl_tns, track.object_id);
+        if (sadl_track_tn4.has_value()) {
+            std::string mapped_sender_tn4;
+            if (fighter_tn4.has_value()) {
+                mapped_sender_tn4 = formatOctal4(*fighter_tn4);
+            } else if (const auto own_tn4 = bridgeOwnshipSadlTn(node.desc.slot);
+                       own_tn4.has_value()) {
+                mapped_sender_tn4 = formatOctal4(*own_tn4);
             }
+
+            auto& entry = node.l16_air_tracks[track_key];
+            entry.track = std::move(track);
+            entry.track.sender_tn_octal = mapped_sender_tn4;
+            entry.track.track_tn_octal = formatOctal4(*sadl_track_tn4);
+            if (entry.track.platform == 0) {
+                entry.track.platform = kPlatFighter;
+            }
+            entry.last_seen_sec = now_sec;
+        }
+    }
+
+    if (lock_active && fighter_tn4.has_value()) {
+        auto& spi_entry = node.mini_spis[sender_id];
+        if (spi_entry.spi.fighter_sadl_tn_octal4.empty() || now_sec >= spi_entry.last_seen_sec) {
+            spi_entry.spi.fighter_sadl_tn_octal4 = formatOctal4(*fighter_tn4);
+            spi_entry.spi.lat_deg = spi_lat;
+            spi_entry.spi.lon_deg = spi_lon;
+            spi_entry.spi.alt_ft = spi_alt;
+            spi_entry.last_seen_sec = now_sec;
         }
     }
 }
@@ -533,6 +582,7 @@ void BridgeCore::onSadlMessage(std::uint32_t node_object_id, std::uint32_t sende
     if (node_it == nodes_.end() || !std::isfinite(now_sec)) {
         return;
     }
+    checkAndResetForTimeRewind(now_sec);
     NodeState& node = node_it->second;
     ++stats_.rx_sadl;
 
@@ -606,6 +656,7 @@ void BridgeCore::handleSadlAirPpli(NodeState& node, CoalitionState& coal, std::u
         return;
     }
 
+    coal.native_sadl_tns.insert(*sadl_tn4);
     coal.echo.recordNativeSadlTn(*sadl_tn4);
     const auto l16_stn5 = coal.echo.mapSadlToL16Stn(*sadl_tn4);
     if (!l16_stn5.has_value()) {
@@ -642,6 +693,7 @@ void BridgeCore::handleSadlGroundMarker(NodeState& node, CoalitionState& coal,
     }
 
     if (src_tn4.has_value()) {
+        coal.native_sadl_tns.insert(*src_tn4);
         coal.echo.recordNativeSadlTn(*src_tn4);
     }
 
@@ -721,9 +773,7 @@ void BridgeCore::step(double now_sec) {
     if (!std::isfinite(now_sec)) {
         return;
     }
-    if (has_last_step_ && now_sec < last_step_sec_) {
-        resetForTimeRewind();
-    }
+    checkAndResetForTimeRewind(now_sec);
     has_last_step_ = true;
     last_step_sec_ = now_sec;
 
