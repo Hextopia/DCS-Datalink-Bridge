@@ -23,6 +23,7 @@ local CONFIG = {
     mp_mail_fallback = "auto",
     mp_mail_los_check = false,
     log_j91_diagnostics = false,
+    enable_test_hooks = false,
     lock_field_index = -1,
     lock_field_mask = 0,
 }

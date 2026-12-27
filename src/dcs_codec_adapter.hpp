@@ -15,9 +15,12 @@ void dcsLog(std::string_view message) noexcept;
 
 class DcsCodecAdapter : public IDatalinkCodec {
 public:
+    using LogFn = void (*)(std::string_view);
+
     DcsCodecAdapter() noexcept = default;
     ~DcsCodecAdapter() override = default;
 
+    void setLogSink(LogFn fn) noexcept;
     void refreshModuleHandles() noexcept;
     bool runCodecSelfTest(std::string& out_report);
     bool selfTestPassed() const noexcept { return self_test_passed_; }
@@ -54,7 +57,9 @@ private:
     void assignEdString(ed::string& dst, std::string_view value) noexcept;
     void resetEdString(ed::string& dst) noexcept;
     void ensureScratchFresh() noexcept;
+    void emitLog(std::string_view message) const noexcept;
 
+    LogFn log_sink_ = nullptr;
     HMODULE cached_edcore_ = nullptr;
     HMODULE cached_wradio_ = nullptr;
     bool self_test_passed_ = false;

@@ -32,6 +32,8 @@ __declspec(dllimport) void lua_pushboolean(lua_State* L, int b);
 __declspec(dllimport) void lua_pushcclosure(lua_State* L, lua_CFunction fn, int n);
 __declspec(dllimport) void lua_pushnil(lua_State* L);
 __declspec(dllimport) void lua_pushnumber(lua_State* L, double n);
+__declspec(dllimport) void lua_pushstring(lua_State* L, const char* s);
+__declspec(dllimport) void lua_rawseti(lua_State* L, int idx, int n);
 __declspec(dllimport) void lua_setfield(lua_State* L, int idx, const char* k);
 __declspec(dllimport) void lua_settop(lua_State* L, int idx);
 __declspec(dllimport) int lua_toboolean(lua_State* L, int idx);
@@ -217,6 +219,7 @@ int l_configure(lua_State* L) {
         readMailFallbackMode(L, 1, cfg.mp_mail_fallback);
         readBoolField(L, 1, "mp_mail_los_check", cfg.mp_mail_los_check);
         readBoolField(L, 1, "log_j91_diagnostics", cfg.log_j91_diagnostics);
+        readBoolField(L, 1, "enable_test_hooks", cfg.enable_test_hooks);
         readIntField(L, 1, "lock_field_index", cfg.lock_field_index);
         readUintField(L, 1, "lock_field_mask", cfg.lock_field_mask);
         g_runtime.configure(cfg);
@@ -256,6 +259,183 @@ int l_get_stats(lua_State* L) {
     }
 }
 
+bool readUintArg(lua_State* L, int idx, std::uint32_t& out) noexcept {
+    if (lua_type(L, idx) != kLuaTNumber || !lua_isnumber(L, idx)) {
+        return false;
+    }
+    const double v = lua_tonumber(L, idx);
+    if (!std::isfinite(v) || v < 0.0 ||
+        v > static_cast<double>(std::numeric_limits<std::uint32_t>::max())) {
+        return false;
+    }
+    out = static_cast<std::uint32_t>(v);
+    return true;
+}
+
+const char* busName(dcs_bridge::TxChannel ch) noexcept {
+    return (ch == dcs_bridge::TxChannel::Link16) ? "l16" : "sadl";
+}
+
+bool parseBusName(std::string_view sv, dcs_bridge::TxChannel& out) noexcept {
+    if (sv == "l16" || sv == "link16") {
+        out = dcs_bridge::TxChannel::Link16;
+        return true;
+    }
+    if (sv == "sadl") {
+        out = dcs_bridge::TxChannel::Sadl;
+        return true;
+    }
+    return false;
+}
+
+void pushCapturedFrames(lua_State* L, const std::vector<dcs_bridge::CapturedFrame>& frames) {
+    lua_createtable(L, static_cast<int>(frames.size()), 0);
+    for (std::size_t i = 0u; i < frames.size(); ++i) {
+        const auto& f = frames[i];
+        lua_createtable(L, 0, 5);
+        lua_pushnumber(L, static_cast<double>(f.node_id));
+        lua_setfield(L, -2, "node_id");
+        lua_pushstring(L, busName(f.channel));
+        lua_setfield(L, -2, "bus");
+        lua_pushnumber(L, static_cast<double>(f.sender_id));
+        lua_setfield(L, -2, "sender_id");
+        lua_pushstring(L, f.csv.c_str());
+        lua_setfield(L, -2, "csv");
+        lua_pushnumber(L, f.model_time);
+        lua_setfield(L, -2, "model_time");
+        lua_rawseti(L, -2, static_cast<int>(i + 1u));
+    }
+}
+
+int l_debug_inject_rx(lua_State* L) {
+    try {
+        if (!g_runtime.config().enable_test_hooks) {
+            lua_pushboolean(L, 0);
+            lua_pushstring(L, "test hooks disabled");
+            return 2;
+        }
+        if (lua_gettop(L) < 4) {
+            lua_pushboolean(L, 0);
+            lua_pushstring(L, "expected (node_id, bus, sender_id, csv)");
+            return 2;
+        }
+        std::uint32_t node_id = 0u;
+        if (!readUintArg(L, 1, node_id)) {
+            lua_pushboolean(L, 0);
+            lua_pushstring(L, "invalid node id");
+            return 2;
+        }
+        if (lua_type(L, 2) != kLuaTString || !lua_isstring(L, 2)) {
+            lua_pushboolean(L, 0);
+            lua_pushstring(L, "invalid bus");
+            return 2;
+        }
+        std::size_t bus_len = 0u;
+        const char* bus_ptr = lua_tolstring(L, 2, &bus_len);
+        dcs_bridge::TxChannel channel = dcs_bridge::TxChannel::Sadl;
+        if (bus_ptr == nullptr || !parseBusName(std::string_view(bus_ptr, bus_len), channel)) {
+            lua_pushboolean(L, 0);
+            lua_pushstring(L, "invalid bus");
+            return 2;
+        }
+        std::uint32_t sender_id = 0u;
+        if (!readUintArg(L, 3, sender_id)) {
+            lua_pushboolean(L, 0);
+            lua_pushstring(L, "invalid sender id");
+            return 2;
+        }
+        if (lua_type(L, 4) != kLuaTString || !lua_isstring(L, 4)) {
+            lua_pushboolean(L, 0);
+            lua_pushstring(L, "invalid csv");
+            return 2;
+        }
+        std::size_t csv_len = 0u;
+        const char* csv_ptr = lua_tolstring(L, 4, &csv_len);
+        const std::string_view csv(csv_ptr ? csv_ptr : "", csv_len);
+
+        std::string err;
+        if (g_runtime.debugInjectRx(node_id, channel, sender_id, csv, err)) {
+            lua_pushboolean(L, 1);
+            return 1;
+        }
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, err.c_str());
+        return 2;
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua debug_inject_rx");
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, "exception");
+        return 2;
+    }
+}
+
+int l_debug_drain_captured_rx(lua_State* L) {
+    try {
+        if (!g_runtime.config().enable_test_hooks) {
+            lua_pushnil(L);
+            lua_pushstring(L, "test hooks disabled");
+            return 2;
+        }
+        pushCapturedFrames(L, g_runtime.debugDrainCapturedRx());
+        return 1;
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua debug_drain_captured_rx");
+        lua_pushnil(L);
+        lua_pushstring(L, "exception");
+        return 2;
+    }
+}
+
+int l_debug_drain_captured_tx(lua_State* L) {
+    try {
+        if (!g_runtime.config().enable_test_hooks) {
+            lua_pushnil(L);
+            lua_pushstring(L, "test hooks disabled");
+            return 2;
+        }
+        pushCapturedFrames(L, g_runtime.debugDrainCapturedTx());
+        return 1;
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua debug_drain_captured_tx");
+        lua_pushnil(L);
+        lua_pushstring(L, "exception");
+        return 2;
+    }
+}
+
+int l_debug_get_nodes(lua_State* L) {
+    try {
+        if (!g_runtime.config().enable_test_hooks) {
+            lua_pushnil(L);
+            lua_pushstring(L, "test hooks disabled");
+            return 2;
+        }
+        const auto nodes = g_runtime.debugGetNodes();
+        lua_createtable(L, static_cast<int>(nodes.size()), 0);
+        for (std::size_t i = 0u; i < nodes.size(); ++i) {
+            const auto& n = nodes[i];
+            lua_createtable(L, 0, 5);
+            lua_pushnumber(L, static_cast<double>(n.object_id));
+            lua_setfield(L, -2, "object_id");
+            lua_pushnumber(L, static_cast<double>(n.coalition));
+            lua_setfield(L, -2, "coalition");
+            lua_pushnumber(L, static_cast<double>(n.slot));
+            lua_setfield(L, -2, "slot");
+            lua_pushboolean(L, n.l16_owned ? 1 : 0);
+            lua_setfield(L, -2, "l16_owned");
+            lua_pushboolean(L, n.sadl_owned ? 1 : 0);
+            lua_setfield(L, -2, "sadl_owned");
+            lua_rawseti(L, -2, static_cast<int>(i + 1u));
+        }
+        return 1;
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua debug_get_nodes");
+        lua_pushnil(L);
+        lua_pushstring(L, "exception");
+        return 2;
+    }
+}
+
 void registerFn(lua_State* L, const char* name, lua_CFunction fn) {
     lua_pushcclosure(L, fn, 0);
     lua_setfield(L, -2, name);
@@ -265,7 +445,7 @@ void registerFn(lua_State* L, const char* name, lua_CFunction fn) {
 
 extern "C" __declspec(dllexport) int luaopen_DatalinkBridge(lua_State* L) {
     dcs::pinCurrentModule(reinterpret_cast<const void*>(&luaopen_DatalinkBridge));
-    lua_createtable(L, 0, 7);
+    lua_createtable(L, 0, 11);
     registerFn(L, "on_mission_start", &l_on_mission_start);
     registerFn(L, "on_mission_stop", &l_on_mission_stop);
     registerFn(L, "sync_bacn_units", &l_sync_bacn_units);
@@ -273,5 +453,9 @@ extern "C" __declspec(dllexport) int luaopen_DatalinkBridge(lua_State* L) {
     registerFn(L, "step", &l_step);
     registerFn(L, "configure", &l_configure);
     registerFn(L, "get_stats", &l_get_stats);
+    registerFn(L, "debug_inject_rx", &l_debug_inject_rx);
+    registerFn(L, "debug_drain_captured_rx", &l_debug_drain_captured_rx);
+    registerFn(L, "debug_drain_captured_tx", &l_debug_drain_captured_tx);
+    registerFn(L, "debug_get_nodes", &l_debug_get_nodes);
     return 1;
 }

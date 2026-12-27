@@ -10,11 +10,30 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace dcs_bridge {
+
+struct CapturedFrame {
+    ObjectID node_id = 0;
+    TxChannel channel = TxChannel::Sadl;
+    ObjectID sender_id = 0;
+    std::string csv;
+    double model_time = 0.0;
+};
+
+struct DebugNodeInfo {
+    ObjectID object_id = 0;
+    int coalition = 0;
+    std::size_t slot = 0;
+    bool l16_owned = false;
+    bool sadl_owned = false;
+};
 
 class DcsBridgeRuntime : public IEntityLookup, public ITxSink {
 public:
@@ -33,6 +52,13 @@ public:
 
     const BridgeConfig& config() const noexcept { return cfg_; }
     const BridgeStats& stats() const noexcept { return core_.stats(); }
+
+    bool debugInjectRx(ObjectID node_object_id, TxChannel channel,
+                       ObjectID sender_object_id, std::string_view raw_csv,
+                       std::string& out_error);
+    std::vector<CapturedFrame> debugDrainCapturedRx();
+    std::vector<CapturedFrame> debugDrainCapturedTx();
+    std::vector<DebugNodeInfo> debugGetNodes() const;
 
     std::optional<EntityInfo> lookupSender(std::uint32_t object_id, double lat_deg,
                                            double lon_deg) override;
@@ -151,10 +177,16 @@ private:
         bool seen_sadl = false;
     };
 
+    static constexpr std::size_t kMaxCapturedFrames = 64u;
+
     bool refreshBindings() noexcept;
     void handleModelTimeRewind(double now_sec) noexcept;
-    void resetScratchTxMsg() noexcept;
-    void prepareTxMsg(ObjectID sender_id, std::string_view csv) noexcept;
+    static void resetDatalinkMsg(datalink_msg& msg) noexcept;
+    static void prepareDatalinkMsg(datalink_msg& msg, ObjectID sender_id,
+                                   std::string_view csv) noexcept;
+    void recordCapturedFrame(std::deque<CapturedFrame>& q, ObjectID node_id,
+                             TxChannel ch, ObjectID sender_id, std::string_view csv);
+    void clearCapturedFrames() noexcept;
     void* findMovingObjectInBox(ObjectID id, double x, double z,
                                 double y_min, double y_max,
                                 double xz_half_extent_m,
@@ -195,7 +227,10 @@ private:
     std::uint32_t slot_used_mask_ = 0u;
     std::unordered_map<ObjectID, BridgeNode> nodes_;
     std::unordered_map<ObjectID, CachedEntity> entity_cache_;
+    std::deque<CapturedFrame> captured_rx_;
+    std::deque<CapturedFrame> captured_tx_;
     datalink_msg scratch_tx_msg_{};
+    datalink_msg scratch_rx_msg_{};
 };
 
 }  // namespace dcs_bridge

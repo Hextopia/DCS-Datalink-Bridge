@@ -360,6 +360,21 @@ void dcsLog(std::string_view message) noexcept {
     }
 }
 
+void DcsCodecAdapter::setLogSink(LogFn fn) noexcept {
+    log_sink_ = fn;
+}
+
+void DcsCodecAdapter::emitLog(std::string_view message) const noexcept {
+    if (log_sink_ != nullptr) {
+        try {
+            log_sink_(message);
+        } catch (...) {
+        }
+        return;
+    }
+    dcsLog(message);
+}
+
 void DcsCodecAdapter::resetEdString(ed::string& dst) noexcept {
     std::memset(&dst, 0, sizeof(ed::string));
     dst.storage.sso_buf[0] = '\0';
@@ -418,12 +433,12 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
 
     if (cached_edcore_ == nullptr || cached_wradio_ == nullptr) {
         out_report = "CodecSelfTest FAIL: edCore.dll or wRadio.dll not loaded";
-        dcsLog(out_report);
+        emitLog(out_report);
         return false;
     }
 
-    auto emitSubTest = [&report](const std::string& line) {
-        dcsLog(line);
+    auto emitSubTest = [this, &report](const std::string& line) {
+        emitLog(line);
         report << line << "; ";
     };
 
@@ -703,7 +718,7 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
     self_test_passed_ = all_ok;
     out_report = (all_ok ? "CodecSelfTest PASS: " : "CodecSelfTest FAIL - bridging disabled: ") +
                  report.str();
-    dcsLog(all_ok ? "CodecSelfTest PASS" : "CodecSelfTest FAIL - bridging disabled");
+    emitLog(all_ok ? "CodecSelfTest PASS" : "CodecSelfTest FAIL - bridging disabled");
     return all_ok;
 }
 
@@ -726,7 +741,7 @@ DecodedLink16 DcsCodecAdapter::decodeLink16(std::string_view csv, std::uint32_t 
                     << " col12=" << parsed->air_specific_type
                     << " col13=" << parsed->object_id
                     << " csv=" << csv;
-                dcsLog(oss.str());
+                emitLog(oss.str());
             }
         }
         return out;

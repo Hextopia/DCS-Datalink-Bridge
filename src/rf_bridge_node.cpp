@@ -155,7 +155,8 @@ bool DcsBridgeRuntime::EngineBindings::ready() const noexcept {
 
 DcsBridgeRuntime::DcsBridgeRuntime()
     : core_(cfg_, codec_, *this, *this) {
-    resetScratchTxMsg();
+    resetDatalinkMsg(scratch_tx_msg_);
+    resetDatalinkMsg(scratch_rx_msg_);
     core_.setDiagnosticLogger([](std::string_view line) { dcsLog(line); });
 }
 
@@ -163,22 +164,48 @@ DcsBridgeRuntime::~DcsBridgeRuntime() {
     onMissionStop();
 }
 
-void DcsBridgeRuntime::resetScratchTxMsg() noexcept {
-    std::memset(&scratch_tx_msg_, 0, sizeof(scratch_tx_msg_));
-    scratch_tx_msg_.message.storage.sso_buf[0] = '\0';
-    scratch_tx_msg_.message.length = 0u;
-    scratch_tx_msg_.message.capacity = 15u;
+void DcsBridgeRuntime::resetDatalinkMsg(datalink_msg& msg) noexcept {
+    std::memset(&msg, 0, sizeof(msg));
+    msg.message.storage.sso_buf[0] = '\0';
+    msg.message.length = 0u;
+    msg.message.capacity = 15u;
 }
 
-void DcsBridgeRuntime::prepareTxMsg(ObjectID sender_id, std::string_view csv) noexcept {
-    scratch_tx_msg_.senderID = sender_id;
-    std::memset(scratch_tx_msg_._unknown_0x04, 0, sizeof(scratch_tx_msg_._unknown_0x04));
-    scratch_tx_msg_.is_text_info = true;  // +0x75 MUST be true for text datalinks.
-    std::memset(scratch_tx_msg_._pad_0x76, 0, sizeof(scratch_tx_msg_._pad_0x76));
-    std::memset(scratch_tx_msg_._unknown_0x98, 0, sizeof(scratch_tx_msg_._unknown_0x98));
+void DcsBridgeRuntime::prepareDatalinkMsg(datalink_msg& msg, ObjectID sender_id,
+                                          std::string_view csv) noexcept {
+    msg.senderID = sender_id;
+    std::memset(msg._unknown_0x04, 0, sizeof(msg._unknown_0x04));
+    msg.is_text_info = true;  // +0x75 MUST be true for text datalinks.
+    std::memset(msg._pad_0x76, 0, sizeof(msg._pad_0x76));
+    std::memset(msg._unknown_0x98, 0, sizeof(msg._unknown_0x98));
 
     std::string z(csv);
-    scratch_tx_msg_.message.assign_via_edcore(z.c_str());
+    msg.message.assign_via_edcore(z.c_str());
+}
+
+void DcsBridgeRuntime::recordCapturedFrame(std::deque<CapturedFrame>& q, ObjectID node_id,
+                                           TxChannel ch, ObjectID sender_id,
+                                           std::string_view csv) {
+    if (!cfg_.enable_test_hooks) {
+        return;
+    }
+    while (q.size() >= kMaxCapturedFrames) {
+        q.pop_front();
+    }
+    CapturedFrame frame{};
+    frame.node_id = node_id;
+    frame.channel = ch;
+    frame.sender_id = sender_id;
+    frame.csv.assign(csv.data(), csv.size());
+    frame.model_time = current_model_time_;
+    q.push_back(std::move(frame));
+}
+
+void DcsBridgeRuntime::clearCapturedFrames() noexcept {
+    captured_rx_.clear();
+    captured_rx_.shrink_to_fit();
+    captured_tx_.clear();
+    captured_tx_.shrink_to_fit();
 }
 
 bool DcsBridgeRuntime::refreshBindings() noexcept {
@@ -190,7 +217,8 @@ bool DcsBridgeRuntime::refreshBindings() noexcept {
 
     const bool edcore_changed = (h_edcore != api_.h_edcore);
     if (edcore_changed) {
-        resetScratchTxMsg();
+        resetDatalinkMsg(scratch_tx_msg_);
+        resetDatalinkMsg(scratch_rx_msg_);
     }
 
     const bool any_changed =
@@ -293,6 +321,9 @@ bool DcsBridgeRuntime::refreshBindings() noexcept {
 
 void DcsBridgeRuntime::onMissionStart(bool is_multiplayer) {
     onMissionStop();
+    if (!cfg_.enable_test_hooks) {
+        clearCapturedFrames();
+    }
     is_multiplayer_ = is_multiplayer;
     mission_active_ = true;
     fallback_scan_done_ = false;
@@ -320,6 +351,7 @@ void DcsBridgeRuntime::onMissionStart(bool is_multiplayer) {
 void DcsBridgeRuntime::onMissionStop() {
     detachAllNodes();
     entity_cache_.clear();
+    clearCapturedFrames();
     core_.reset();
     mission_active_ = false;
     fallback_scan_done_ = false;
@@ -346,7 +378,104 @@ void DcsBridgeRuntime::handleModelTimeRewind(double now_sec) noexcept {
 void DcsBridgeRuntime::configure(const BridgeConfig& cfg) {
     cfg_ = cfg;
     normalizeConfig(cfg_);
+    if (!cfg_.enable_test_hooks) {
+        clearCapturedFrames();
+    }
     core_.configure(cfg_);
+}
+
+bool DcsBridgeRuntime::debugInjectRx(ObjectID node_object_id, TxChannel channel,
+                                     ObjectID sender_object_id, std::string_view raw_csv,
+                                     std::string& out_error) {
+    out_error.clear();
+    if (!cfg_.enable_test_hooks) {
+        out_error = "test hooks disabled";
+        return false;
+    }
+    if (!mission_active_) {
+        out_error = "mission not active";
+        return false;
+    }
+    if (!codec_ready_) {
+        out_error = "codec not ready";
+        return false;
+    }
+    if (sender_object_id == 0u) {
+        out_error = "invalid sender id";
+        return false;
+    }
+    if (raw_csv.empty()) {
+        out_error = "empty csv";
+        return false;
+    }
+    auto it = nodes_.find(node_object_id);
+    if (it == nodes_.end()) {
+        out_error = "unknown bacn node";
+        return false;
+    }
+    void* const comm = (channel == TxChannel::Link16)
+                           ? it->second.l16.comm
+                           : it->second.sadl.comm;
+    if (comm == nullptr) {
+        out_error = "terminal comm unavailable";
+        return false;
+    }
+    if (g_comm_dispatch.find(comm) == g_comm_dispatch.end()) {
+        out_error = "terminal dispatch missing";
+        return false;
+    }
+    if (!refreshBindings()) {
+        out_error = "engine bindings unavailable";
+        return false;
+    }
+    prepareDatalinkMsg(scratch_rx_msg_, sender_object_id, raw_csv);
+    handleReceive(comm, channel, scratch_rx_msg_);
+    return true;
+}
+
+std::vector<CapturedFrame> DcsBridgeRuntime::debugDrainCapturedRx() {
+    if (!cfg_.enable_test_hooks) {
+        return {};
+    }
+    std::vector<CapturedFrame> out;
+    out.reserve(captured_rx_.size());
+    while (!captured_rx_.empty()) {
+        out.push_back(std::move(captured_rx_.front()));
+        captured_rx_.pop_front();
+    }
+    return out;
+}
+
+std::vector<CapturedFrame> DcsBridgeRuntime::debugDrainCapturedTx() {
+    if (!cfg_.enable_test_hooks) {
+        return {};
+    }
+    std::vector<CapturedFrame> out;
+    out.reserve(captured_tx_.size());
+    while (!captured_tx_.empty()) {
+        out.push_back(std::move(captured_tx_.front()));
+        captured_tx_.pop_front();
+    }
+    return out;
+}
+
+std::vector<DebugNodeInfo> DcsBridgeRuntime::debugGetNodes() const {
+    if (!cfg_.enable_test_hooks) {
+        return {};
+    }
+    std::vector<DebugNodeInfo> out;
+    out.reserve(nodes_.size());
+    for (const auto& [id, node] : nodes_) {
+        (void)id;
+        out.push_back(DebugNodeInfo{
+            node.object_id,
+            node.coalition,
+            node.slot,
+            node.l16.owned,
+            node.sadl.owned,
+        });
+    }
+    return out;
 }
 
 void* DcsBridgeRuntime::findMovingObjectInBox(ObjectID id, double x, double z,
@@ -922,7 +1051,7 @@ void DcsBridgeRuntime::send(std::uint32_t node_object_id, const TxEnvelope& env)
 
     const BridgeNode& node = it->second;
     const ObjectID sender_id = (env.sender_id != 0u) ? env.sender_id : node_object_id;
-    prepareTxMsg(sender_id, env.csv);
+    prepareDatalinkMsg(scratch_tx_msg_, sender_id, env.csv);
 
     TerminalHandle* term = (env.channel == TxChannel::Link16)
                                ? &it->second.l16
@@ -937,6 +1066,7 @@ void DcsBridgeRuntime::send(std::uint32_t node_object_id, const TxEnvelope& env)
 
     if (!use_mail) {
         if (term->comm != nullptr) {
+            recordCapturedFrame(captured_tx_, node_object_id, env.channel, sender_id, env.csv);
             api_.dl_send_msg(term->comm, scratch_tx_msg_);
         }
         return;
@@ -963,6 +1093,7 @@ void DcsBridgeRuntime::send(std::uint32_t node_object_id, const TxEnvelope& env)
         }
     }
 
+    recordCapturedFrame(captured_tx_, node_object_id, env.channel, sender_id, env.csv);
     const auto slot = static_cast<unsigned char>(env.channel);
     wCommMail::sendDlnkMessage(node_object_id, slot, scratch_tx_msg_, 0);
 }
@@ -1021,6 +1152,7 @@ void DcsBridgeRuntime::handleReceive(const void* comm, TxChannel channel,
     handleModelTimeRewind(now_sec);
 
     const std::string_view csv(msg.message.c_str(), msg.message.size());
+    recordCapturedFrame(captured_rx_, it->second.node_id, channel, msg.senderID, csv);
     if (channel == TxChannel::Link16) {
         core_.onLink16Message(it->second.node_id, msg.senderID, csv, current_model_time_);
     } else {

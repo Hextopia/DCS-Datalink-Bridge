@@ -33,6 +33,7 @@ struct BridgeConfig {
     MpMailFallbackMode mp_mail_fallback = MpMailFallbackMode::Auto;
     bool mp_mail_los_check = false;
     bool log_j91_diagnostics = false;
+    bool enable_test_hooks = false;
     int lock_field_index = -1;
     std::uint32_t lock_field_mask = 0u;
 };
