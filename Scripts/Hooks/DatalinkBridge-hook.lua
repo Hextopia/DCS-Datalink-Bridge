@@ -1,0 +1,446 @@
+-- DCS Datalink Bridge — Event-Driven GameGUI Hook (Lua 5.1)
+-- Installed to: Saved Games/DCS/Scripts/Hooks/DatalinkBridge-hook.lua
+-- Loads native DLL: Saved Games/DCS/Mods/tech/DCS_Datalink_Bridge/bin/DatalinkBridge.dll
+
+local CONFIG = {
+    tag_token = "BACN",
+    step_interval_sec = 0.5,
+    track_expiry_sec = 30.0,
+    mini_spi_expiry_sec = 6.0,
+    heartbeat_cadence_sec = 10.0,
+    ppli_cadence_sec = 6.0,
+    air_contact_cadence_sec = 3.0,
+    mini_spi_cadence_sec = 2.0,
+    status_cadence_sec = 30.0,
+    hostile_ground_cadence_sec = 4.0,
+    friendly_ground_cadence_sec = 10.0,
+    max_friendly_ground_groups = 16,
+    max_air_tracks = 24,
+    max_tx_msgs_per_sec = 8,
+    max_tx_burst_per_tick = 4,
+    allow_human_relay = false,
+    allow_unsafe_mp_fallback = false,
+    mp_mail_fallback = "auto",
+    mp_mail_los_check = false,
+    log_j91_diagnostics = false,
+    lock_field_index = -1,
+    lock_field_mask = 0,
+}
+
+-- Lua-side dirty-flag poll cadence (does NOT call coalition.getGroups after mission start).
+local POLL_INTERVAL_SEC = 0.5
+local DLL_RELATIVE_PATH = "Mods\\tech\\DCS_Datalink_Bridge\\bin\\DatalinkBridge.dll"
+local LOG_PREFIX = "[DatalinkBridge-hook] "
+
+local function log_info(msg)
+    if type(net) == "table" and type(net.log) == "function" then
+        net.log(LOG_PREFIX .. tostring(msg))
+    end
+end
+
+local function log_warn(msg)
+    local text = LOG_PREFIX .. tostring(msg)
+    if type(env) == "table" and type(env.warning) == "function" then
+        pcall(env.warning, text)
+    end
+    if type(net) == "table" and type(net.log) == "function" then
+        net.log("WARNING: " .. text)
+    end
+end
+
+local function load_bridge_module()
+    if type(lfs) ~= "table" or type(lfs.writedir) ~= "function" then
+        log_warn("lfs.writedir unavailable; bridge disabled")
+        return nil
+    end
+
+    local dll_path = lfs.writedir() .. DLL_RELATIVE_PATH
+    local loader, load_err = package.loadlib(dll_path, "luaopen_DatalinkBridge")
+    if not loader then
+        log_warn("Failed to load " .. dll_path .. ": " .. tostring(load_err))
+        return nil
+    end
+
+    local ok, mod = pcall(loader)
+    if not ok or type(mod) ~= "table" then
+        log_warn("luaopen_DatalinkBridge failed: " .. tostring(mod))
+        return nil
+    end
+
+    log_info("Loaded " .. dll_path)
+    return mod
+end
+
+local DatalinkBridge = load_bridge_module()
+if not DatalinkBridge then
+    return
+end
+
+local function escape_lua_string(s)
+    s = tostring(s or "")
+    s = string.gsub(s, "\\", "\\\\")
+    s = string.gsub(s, '"', '\\"')
+    s = string.gsub(s, "\r", "\\r")
+    s = string.gsub(s, "\n", "\\n")
+    s = string.gsub(s, "%z", "\\000")
+    return '"' .. s .. '"'
+end
+
+local function build_install_script(tag_token)
+    local escaped_tag = escape_lua_string(tag_token)
+    return table.concat({
+        "do",
+        "  local prev = _G.__dcsDatalinkBridgeState",
+        "  if type(prev) == 'table' and prev.handler and world and world.removeEventHandler then",
+        "    pcall(world.removeEventHandler, prev.handler)",
+        "  end",
+        "  local TAG = string.upper(" .. escaped_tag .. ")",
+        "  if TAG == '' then TAG = 'BACN' end",
+        "  local state = { units = {}, dirty = true, handler = nil }",
+        "  local function matches_tag(name)",
+        "    if type(name) ~= 'string' then return false end",
+        "    return string.find(string.upper(name), TAG, 1, true) ~= nil",
+        "  end",
+        "  local function get_object_id(obj)",
+        "    if type(obj) ~= 'table' and type(obj) ~= 'userdata' then return nil end",
+        "    if obj.getObjectID then",
+        "      local ok, oid = pcall(obj.getObjectID, obj)",
+        "      if ok and type(oid) == 'number' and oid > 0 then return oid end",
+        "    end",
+        "    local ok, raw_id = pcall(function() return obj.id_ end)",
+        "    if ok and type(raw_id) == 'number' and raw_id > 0 then return raw_id end",
+        "    return nil",
+        "  end",
+        "  local function inspect_unit(u)",
+        "    if not u then return nil end",
+        "    local ok_ex, exists = pcall(function() return u:isExist() end)",
+        "    if not ok_ex or not exists then return nil end",
+        "    if Object and Object.Category and Object.Category.UNIT and u.getCategory then",
+        "      local ok_cat, cat = pcall(function() return u:getCategory() end)",
+        "      if not ok_cat or cat ~= Object.Category.UNIT then return nil end",
+        "    end",
+        "    if u.isActive then",
+        "      local ok_act, active = pcall(function() return u:isActive() end)",
+        "      if ok_act and active == false then return nil end",
+        "    end",
+        "    local ok_coal, coal = pcall(function() return u:getCoalition() end)",
+        "    if not ok_coal or (coal ~= 1 and coal ~= 2) then return nil end",
+        "    local ok_life, life = pcall(function() return u:getLife() end)",
+        "    if not ok_life or type(life) ~= 'number' or life <= 0 then return nil end",
+        "    local ok_plr, plr = pcall(function() return u:getPlayerName() end)",
+        "    if not ok_plr or plr ~= nil then return nil end",
+        "    local ok_uname, u_name = pcall(function() return u:getName() end)",
+        "    local g_name = nil",
+        "    local ok_grp, grp = pcall(function() return u:getGroup() end)",
+        "    if ok_grp and grp then",
+        "      local ok_gname, gn = pcall(function() return grp:getName() end)",
+        "      if ok_gname then g_name = gn end",
+        "    end",
+        "    if not (matches_tag(ok_uname and u_name or nil) or matches_tag(g_name)) then",
+        "      return nil",
+        "    end",
+        "    local oid = get_object_id(u)",
+        "    if not oid then return nil end",
+        "    local ok_pt, pt = pcall(function() return u:getPoint() end)",
+        "    if not ok_pt or type(pt) ~= 'table' then return nil end",
+        "    if type(pt.x) ~= 'number' or type(pt.y) ~= 'number' or type(pt.z) ~= 'number' then",
+        "      return nil",
+        "    end",
+        "    return oid, u, coal",
+        "  end",
+        "  local function scan_coalition_once(coal)",
+        "    if not coalition or type(coalition.getGroups) ~= 'function' then return end",
+        "    local ok_grps, groups = pcall(coalition.getGroups, coal)",
+        "    if not ok_grps or type(groups) ~= 'table' then return end",
+        "    for i = 1, #groups do",
+        "      local grp = groups[i]",
+        "      if grp and grp.getUnits then",
+        "        local ok_units, units = pcall(function() return grp:getUnits() end)",
+        "        if ok_units and type(units) == 'table' then",
+        "          for j = 1, #units do",
+        "            local oid, u, unit_coal = inspect_unit(units[j])",
+        "            if oid then",
+        "              state.units[oid] = { unit = u, coalition = unit_coal }",
+        "            end",
+        "          end",
+        "        end",
+        "      end",
+        "    end",
+        "  end",
+        "  local ev_birth = world and world.event and world.event.S_EVENT_BIRTH",
+        "  local ev_dead = world and world.event and world.event.S_EVENT_DEAD",
+        "  local ev_crash = world and world.event and world.event.S_EVENT_CRASH",
+        "  local ev_lost = world and world.event and world.event.S_EVENT_UNIT_LOST",
+        "  local ev_enter = world and world.event and world.event.S_EVENT_PLAYER_ENTER_UNIT",
+        "  local handler = {}",
+        "  function handler:onEvent(event)",
+        "    if type(event) ~= 'table' or not event.initiator then return end",
+        "    local eid = event.id",
+        "    local init = event.initiator",
+        "    if eid == ev_birth then",
+        "      local oid, u, unit_coal = inspect_unit(init)",
+        "      if oid then",
+        "        state.units[oid] = { unit = u, coalition = unit_coal }",
+        "        state.dirty = true",
+        "      else",
+        "        local raw_oid = get_object_id(init)",
+        "        if raw_oid and state.units[raw_oid] then",
+        "          state.units[raw_oid] = nil",
+        "          state.dirty = true",
+        "        end",
+        "      end",
+        "    elseif eid == ev_dead or eid == ev_crash or eid == ev_lost or eid == ev_enter then",
+        "      local raw_oid = get_object_id(init)",
+        "      if raw_oid and state.units[raw_oid] then",
+        "        state.units[raw_oid] = nil",
+        "        state.dirty = true",
+        "      end",
+        "    end",
+        "  end",
+        "  scan_coalition_once(1)",
+        "  scan_coalition_once(2)",
+        "  if world and type(world.addEventHandler) == 'function' then",
+        "    world.addEventHandler(handler)",
+        "    state.handler = handler",
+        "  else",
+        "    return '__NO_WORLD__'",
+        "  end",
+        "  _G.__dcsDatalinkBridgeState = state",
+        "  return 'OK'",
+        "end",
+    }, "\n")
+end
+
+local POLL_MISSION_SCRIPT = table.concat({
+    "do",
+    "  local state = _G.__dcsDatalinkBridgeState",
+    "  if type(state) ~= 'table' or type(state.units) ~= 'table' then",
+    "    return '__MISSING__'",
+    "  end",
+    "  if not state.dirty then",
+    "    return '__CLEAN__'",
+    "  end",
+    "  state.dirty = false",
+    "  local out = {}",
+    "  local stale = {}",
+    "  for oid, entry in pairs(state.units) do",
+    "    local u = entry and entry.unit",
+    "    local coal = entry and entry.coalition",
+    "    local keep = false",
+    "    if u and (coal == 1 or coal == 2) then",
+    "      local ok_ex, exists = pcall(function() return u:isExist() end)",
+    "      local ok_life, life = pcall(function() return u:getLife() end)",
+    "      local ok_plr, plr = pcall(function() return u:getPlayerName() end)",
+    "      local ok_pt, pt = pcall(function() return u:getPoint() end)",
+    "      if ok_ex and exists and ok_life and type(life) == 'number' and life > 0",
+    "         and ok_plr and plr == nil and ok_pt and type(pt) == 'table'",
+    "         and type(pt.x) == 'number' and type(pt.y) == 'number' and type(pt.z) == 'number' then",
+    "        out[#out + 1] = string.format('%.0f,%.2f,%.2f,%.2f,%d', oid, pt.x, pt.y, pt.z, coal)",
+    "        keep = true",
+    "      end",
+    "    end",
+    "    if not keep then",
+    "      stale[#stale + 1] = oid",
+    "    end",
+    "  end",
+    "  for i = 1, #stale do",
+    "    state.units[stale[i]] = nil",
+    "  end",
+    "  return table.concat(out, ';')",
+    "end",
+}, "\n")
+
+local CLEANUP_MISSION_SCRIPT = table.concat({
+    "do",
+    "  local prev = _G.__dcsDatalinkBridgeState",
+    "  if type(prev) == 'table' and prev.handler and world and world.removeEventHandler then",
+    "    pcall(world.removeEventHandler, prev.handler)",
+    "  end",
+    "  _G.__dcsDatalinkBridgeState = nil",
+    "  return 'OK'",
+    "end",
+}, "\n")
+
+local function parse_bacn_csv(payload)
+    local units = {}
+    if type(payload) ~= "string" or payload == "" then
+        return units
+    end
+
+    for entry in string.gmatch(payload, "[^;]+") do
+        local id_s, x_s, y_s, z_s, coal_s = string.match(
+            entry,
+            "^(%d+),([%-%d%.eE%+]+),([%-%d%.eE%+]+),([%-%d%.eE%+]+),(%d+)$"
+        )
+        if id_s and x_s and y_s and z_s and coal_s then
+            local id = tonumber(id_s)
+            local x = tonumber(x_s)
+            local y = tonumber(y_s)
+            local z = tonumber(z_s)
+            local coal = tonumber(coal_s)
+            if id and id > 0 and x and y and z and (coal == 1 or coal == 2) then
+                units[#units + 1] = {
+                    id = id,
+                    x = x,
+                    y = y,
+                    z = z,
+                    coalition = coal,
+                }
+            end
+        end
+    end
+
+    return units
+end
+
+local mission_active = false
+local mission_hook_ok = false
+local mission_hook_warned = false
+local last_poll_time = -1.0
+
+local function is_active_server()
+    return type(DCS) == "table" and type(DCS.isServer) == "function" and DCS.isServer() == true
+end
+
+local function is_multiplayer_session()
+    return type(DCS) == "table" and type(DCS.isMultiplayer) == "function" and DCS.isMultiplayer() == true
+end
+
+local function get_model_time()
+    if type(DCS) == "table" and type(DCS.getModelTime) == "function" then
+        local ok, t = pcall(DCS.getModelTime)
+        if ok and type(t) == "number" then
+            return t
+        end
+    end
+    return 0.0
+end
+
+local function handle_mission_hook_unavailable(reason)
+    mission_hook_ok = false
+    if not mission_hook_warned then
+        mission_hook_warned = true
+        log_warn("Mission event hook unavailable (" .. tostring(reason) .. "); notifying bridge DLL")
+        if type(DatalinkBridge.notify_mission_hook_unavailable) == "function" then
+            pcall(DatalinkBridge.notify_mission_hook_unavailable)
+        end
+    end
+end
+
+local function poll_and_sync_bacn_units()
+    if not mission_hook_ok then
+        return
+    end
+    if type(net) ~= "table" or type(net.dostring_in) ~= "function" then
+        handle_mission_hook_unavailable("net.dostring_in missing")
+        return
+    end
+
+    local ok, res, status = pcall(net.dostring_in, "mission", POLL_MISSION_SCRIPT)
+    if not ok or status == false or type(res) ~= "string" then
+        handle_mission_hook_unavailable(tostring(res))
+        return
+    end
+    if res == "__MISSING__" then
+        handle_mission_hook_unavailable("mission state table missing")
+        return
+    end
+    if res == "__CLEAN__" then
+        return
+    end
+
+    local units = parse_bacn_csv(res)
+    local sync_ok, sync_err = pcall(DatalinkBridge.sync_bacn_units, units)
+    if not sync_ok then
+        log_warn("sync_bacn_units error: " .. tostring(sync_err))
+    end
+end
+
+local function install_mission_hook()
+    if type(net) ~= "table" or type(net.dostring_in) ~= "function" then
+        handle_mission_hook_unavailable("net.dostring_in missing")
+        return
+    end
+
+    local install_script = build_install_script(CONFIG.tag_token)
+    local ok, res, status = pcall(net.dostring_in, "mission", install_script)
+    if not ok or status == false or res ~= "OK" then
+        handle_mission_hook_unavailable(tostring(res))
+        return
+    end
+
+    mission_hook_ok = true
+    poll_and_sync_bacn_units()
+end
+
+local callbacks = {}
+
+function callbacks.onSimulationStart()
+    if not is_active_server() then
+        return
+    end
+
+    mission_active = true
+    mission_hook_ok = false
+    mission_hook_warned = false
+    last_poll_time = -1.0
+
+    local cfg_ok, cfg_err = pcall(DatalinkBridge.configure, CONFIG)
+    if not cfg_ok then
+        log_warn("configure error: " .. tostring(cfg_err))
+    end
+
+    local is_mp = is_multiplayer_session()
+    local start_ok, start_err = pcall(DatalinkBridge.on_mission_start, is_mp)
+    if not start_ok then
+        log_warn("on_mission_start error: " .. tostring(start_err))
+        return
+    end
+
+    install_mission_hook()
+    last_poll_time = get_model_time()
+end
+
+function callbacks.onSimulationFrame()
+    if not mission_active or not is_active_server() then
+        return
+    end
+
+    local now = get_model_time()
+    if mission_hook_ok and (last_poll_time < 0.0 or now < last_poll_time or (now - last_poll_time) >= POLL_INTERVAL_SEC) then
+        last_poll_time = now
+        poll_and_sync_bacn_units()
+    end
+
+    local step_ok, step_err = pcall(DatalinkBridge.step)
+    if not step_ok then
+        log_warn("step error: " .. tostring(step_err))
+    end
+end
+
+function callbacks.onSimulationStop()
+    if not mission_active then
+        return
+    end
+
+    if mission_hook_ok and type(net) == "table" and type(net.dostring_in) == "function" then
+        pcall(net.dostring_in, "mission", CLEANUP_MISSION_SCRIPT)
+    end
+
+    local stop_ok, stop_err = pcall(DatalinkBridge.on_mission_stop)
+    if not stop_ok then
+        log_warn("on_mission_stop error: " .. tostring(stop_err))
+    end
+
+    mission_active = false
+    mission_hook_ok = false
+    mission_hook_warned = false
+    last_poll_time = -1.0
+end
+
+if type(DCS) == "table" and type(DCS.setUserCallbacks) == "function" then
+    DCS.setUserCallbacks(callbacks)
+    log_info("Registered GameGUI callbacks (active on server/SP only)")
+else
+    log_warn("DCS.setUserCallbacks unavailable; callbacks not registered")
+end
