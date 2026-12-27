@@ -1,0 +1,259 @@
+#include "datalink_codec.hpp"
+
+#include "octal_mapper.hpp"
+
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <system_error>
+
+namespace dcs_bridge {
+namespace {
+
+constexpr std::size_t kMaxCallsignLen = 8u;
+constexpr std::size_t kJ23ColumnCount = 13u;
+constexpr std::size_t kJ60ColumnCount = 23u;
+constexpr std::size_t kTrackTnDigits = 5u;
+
+constexpr int kAirSpecificMg29 = 73;
+constexpr int kAirSpecificJf17 = 2200;
+
+double normalizeSignedZero(double value, double scale) noexcept {
+    if (std::isfinite(value) && std::nearbyint(value * scale) == 0.0) {
+        return 0.0;
+    }
+    return value;
+}
+
+template <std::size_t N>
+bool splitExactColumns(std::string_view csv, std::array<std::string_view, N>& out_cols) noexcept {
+    if (csv.empty()) {
+        return false;
+    }
+
+    std::size_t pos = 0u;
+    for (std::size_t i = 0u; i < N; ++i) {
+        const std::size_t comma = csv.find(',', pos);
+        if (i + 1u < N) {
+            if (comma == std::string_view::npos) {
+                return false;
+            }
+            out_cols[i] = csv.substr(pos, comma - pos);
+            pos = comma + 1u;
+        } else {
+            if (comma != std::string_view::npos) {
+                return false;
+            }
+            out_cols[i] = csv.substr(pos);
+        }
+    }
+    return true;
+}
+
+bool isExactAsciiDigits(std::string_view token, std::size_t expected_len) noexcept {
+    if (token.size() != expected_len) {
+        return false;
+    }
+    for (char ch : token) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool parseStrictInt(std::string_view token, int& out_value) noexcept {
+    if (token.empty()) {
+        return false;
+    }
+    int parsed = 0;
+    const char* const begin = token.data();
+    const char* const end = begin + token.size();
+    const auto res = std::from_chars(begin, end, parsed);
+    if (res.ec != std::errc{} || res.ptr != end) {
+        return false;
+    }
+    out_value = parsed;
+    return true;
+}
+
+bool parseStrictUint32(std::string_view token, std::uint32_t& out_value) noexcept {
+    if (token.empty()) {
+        return false;
+    }
+    std::uint32_t parsed = 0u;
+    const char* const begin = token.data();
+    const char* const end = begin + token.size();
+    const auto res = std::from_chars(begin, end, parsed);
+    if (res.ec != std::errc{} || res.ptr != end) {
+        return false;
+    }
+    out_value = parsed;
+    return true;
+}
+
+bool parseStrictFiniteDouble(std::string_view token, double& out_value) noexcept {
+    if (token.empty()) {
+        return false;
+    }
+    double parsed = 0.0;
+    const char* const begin = token.data();
+    const char* const end = begin + token.size();
+    const auto res = std::from_chars(begin, end, parsed);
+    if (res.ec != std::errc{} || res.ptr != end || !std::isfinite(parsed)) {
+        return false;
+    }
+    out_value = parsed;
+    return true;
+}
+
+template <typename... Args>
+std::string formatCsv(const char* fmt, Args... args) {
+    char stack_buf[256];
+    const int needed = std::snprintf(stack_buf, sizeof(stack_buf), fmt, args...);
+    if (needed < 0) {
+        return {};
+    }
+    const auto len = static_cast<std::size_t>(needed);
+    if (len < sizeof(stack_buf)) {
+        return std::string(stack_buf, len);
+    }
+
+    std::string out(len, '\0');
+    const int written = std::snprintf(out.data(), out.size() + 1u, fmt, args...);
+    if (written < 0) {
+        return {};
+    }
+    out.resize(static_cast<std::size_t>(written));
+    return out;
+}
+
+}  // namespace
+
+std::string sanitizeCallsign(std::string_view raw) {
+    std::string out;
+    out.reserve(kMaxCallsignLen);
+    for (char ch : raw) {
+        if (out.size() >= kMaxCallsignLen) {
+            break;
+        }
+        if (ch >= 'a' && ch <= 'z') {
+            out.push_back(static_cast<char>(ch - 'a' + 'A'));
+        } else if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+            out.push_back(ch);
+        }
+    }
+    if (out.empty()) {
+        return "BACN";
+    }
+    return out;
+}
+
+bool isHostileOrUnknownIdentity(int identity) noexcept {
+    switch (identity) {
+        case kIdentUnknown:
+        case kIdentPending:
+        case kIdentSuspect:
+        case kIdentHostile:
+            return true;
+        default:
+            return false;
+    }
+}
+
+int mapAirSpecificTypeToSadlPlatform(int air_specific_type) noexcept {
+    switch (air_specific_type) {
+        case kAirSpecificA10:
+            return kPlatAttack;
+        case kAirSpecificF16:
+        case kAirSpecificFA18:
+        case kAirSpecificMg29:
+        case kAirSpecificJf17:
+        default:
+            return kPlatFighter;
+    }
+}
+
+std::string formatTadilJ23(const AirTrack& trk, std::uint32_t track_tn5, int air_specific_type) {
+    const double alt_ft = normalizeSignedZero(trk.alt_ft, 1.0);
+    const double lat_deg = normalizeSignedZero(trk.lat_deg, 1e6);
+    const double lon_deg = normalizeSignedZero(trk.lon_deg, 1e6);
+    const double course_deg = normalizeSignedZero(trk.course_deg, 10.0);
+    const double speed_kt = normalizeSignedZero(trk.speed_kt, 10.0);
+
+    return formatCsv("TADIL J,23,%05u,%.0f,%d,%.6f,%.6f,%.1f,%.1f,1,7,%d,%u",
+                     track_tn5,
+                     alt_ft,
+                     trk.identity,
+                     lat_deg,
+                     lon_deg,
+                     course_deg,
+                     speed_kt,
+                     air_specific_type,
+                     trk.object_id);
+}
+
+std::optional<AirTrack> parseTadilJ23(std::string_view csv) {
+    std::array<std::string_view, kJ23ColumnCount> cols{};
+    if (!splitExactColumns(csv, cols)) {
+        return std::nullopt;
+    }
+    if (cols[0] != "TADIL J" || cols[1] != "23") {
+        return std::nullopt;
+    }
+    if (!isExactAsciiDigits(cols[2], kTrackTnDigits)) {
+        return std::nullopt;
+    }
+
+    AirTrack out{};
+    int strength = 0;
+    int quality = 0;
+    if (!parseStrictFiniteDouble(cols[3], out.alt_ft) ||
+        !parseStrictInt(cols[4], out.identity) ||
+        !parseStrictFiniteDouble(cols[5], out.lat_deg) ||
+        !parseStrictFiniteDouble(cols[6], out.lon_deg) ||
+        !parseStrictFiniteDouble(cols[7], out.course_deg) ||
+        !parseStrictFiniteDouble(cols[8], out.speed_kt) ||
+        !parseStrictInt(cols[9], strength) ||
+        !parseStrictInt(cols[10], quality) ||
+        !parseStrictInt(cols[11], out.air_specific_type) ||
+        !parseStrictUint32(cols[12], out.object_id)) {
+        return std::nullopt;
+    }
+
+    out.track_tn_octal = std::string(cols[2]);
+    return out;
+}
+
+std::string formatTadilJ60(const PlatformStatus& status) {
+    return formatCsv("TADIL J,60,%s,0,%d,%d,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0",
+                     status.stn_octal5.c_str(),
+                     status.fuel,
+                     status.air_specific_type);
+}
+
+std::optional<PlatformStatus> parseTadilJ60(std::string_view csv) {
+    std::array<std::string_view, kJ60ColumnCount> cols{};
+    if (!splitExactColumns(csv, cols)) {
+        return std::nullopt;
+    }
+    if (cols[0] != "TADIL J" || cols[1] != "60") {
+        return std::nullopt;
+    }
+    if (!parseOctal(cols[2], kTrackTnDigits).has_value()) {
+        return std::nullopt;
+    }
+
+    PlatformStatus out{};
+    if (!parseStrictInt(cols[4], out.fuel) ||
+        !parseStrictInt(cols[5], out.air_specific_type)) {
+        return std::nullopt;
+    }
+
+    out.stn_octal5 = std::string(cols[2]);
+    return out;
+}
+
+}  // namespace dcs_bridge
