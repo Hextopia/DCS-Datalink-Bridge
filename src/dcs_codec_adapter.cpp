@@ -124,6 +124,9 @@ constexpr double kSentinelSpeedKt = 321.0;
 constexpr const char* kSentinelSrcTn = "7701";
 constexpr const char* kSentinelTrkTn = "0123";
 constexpr const char* kSentinelCallsign = "TST1";
+constexpr int kSentinelTrackIdent = 2;
+constexpr int kSentinelTrackPlat = 3;
+constexpr int kSentinelTrackEnv = 4;
 constexpr ObjectID kSentinelObjectId = 0x01001234u;
 constexpr std::uint64_t kSentinelL16Tn = 012345u;
 constexpr const char* kSentinelJ23Csv =
@@ -484,7 +487,8 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         assignEdString(scratch_arg1_, kSentinelTrkTn);
         assignEdString(scratch_out_, "");
         const int rc = SADL_msgsPacker::packAirTrack(
-            scratch_arg0_, scratch_arg1_, kIdentHostile, kPlatFighter, 1,
+            scratch_arg0_, scratch_arg1_,
+            kSentinelTrackIdent, kSentinelTrackPlat, kSentinelTrackEnv,
             kSentinelAltFt, kSentinelLat, kSentinelLon,
             kSentinelCourseDeg, kSentinelSpeedKt, scratch_out_);
         const std::string csv = edToStd(scratch_out_);
@@ -494,8 +498,10 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         map.col_count = static_cast<int>(cols.size());
         map.src_tn = findStringCol(cols, kSentinelSrcTn);
         map.track_tn = findStringCol(cols, kSentinelTrkTn, map.src_tn);
-        map.identity = findIntCol(cols, kIdentHostile, {map.src_tn, map.track_tn});
-        map.platform = findIntCol(cols, kPlatFighter, {map.src_tn, map.track_tn, map.identity});
+        const int env_col = findIntCol(cols, kSentinelTrackEnv, {map.src_tn, map.track_tn});
+        map.identity = findIntCol(cols, kSentinelTrackIdent, {map.src_tn, map.track_tn, env_col});
+        map.platform = findIntCol(cols, kSentinelTrackPlat,
+                                  {map.src_tn, map.track_tn, env_col, map.identity});
         map.lat = findNumericCol(cols, kSentinelLat, kGeoToleranceDeg);
         map.lon = findNumericCol(cols, kSentinelLon, kGeoToleranceDeg, {map.lat});
         map.alt = findNumericCol(cols, kSentinelAltFt, kAltToleranceFt, {map.lat, map.lon});
@@ -503,15 +509,20 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
                                     {map.lat, map.lon, map.alt});
         map.speed = findNumericCol(cols, kSentinelSpeedKt, kSpeedToleranceKt,
                                    {map.lat, map.lon, map.alt, map.course});
-        map.valid = parsed && map.src_tn > 0 && map.track_tn > 0 && map.lat > 0 &&
-                    map.lon > 0 && map.alt > 0 && map.course > 0 && map.speed > 0;
+        map.valid = parsed && map.src_tn > 0 && map.track_tn > 0 &&
+                    env_col > 0 && map.identity > 0 && map.platform > 0 &&
+                    map.identity != env_col && map.platform != env_col &&
+                    map.identity != map.platform &&
+                    map.lat > 0 && map.lon > 0 && map.alt > 0 &&
+                    map.course > 0 && map.speed > 0;
         std::string detail;
         const bool acc_ok = parsed && verifySadlParserAccessors(
             csv, &SADL_msgsParser::J3_2::getIdx, &SADL_msgsParser::J3_2::getLastIdx, detail);
         j3_2_map_ = map;
         std::ostringstream sub;
         sub << "SADL.J3_2(rc=" << rc << ",ok=" << (map.valid && acc_ok)
-            << "," << detail << ",csv=\"" << csv << "\")";
+            << ",envCol=" << env_col << ",identCol=" << map.identity
+            << ",platCol=" << map.platform << "," << detail << ",csv=\"" << csv << "\")";
         emitSubTest(sub.str());
         all_ok = all_ok && map.valid && acc_ok;
     }
@@ -586,7 +597,8 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         assignEdString(scratch_arg1_, kSentinelTrkTn);
         assignEdString(scratch_out_, "");
         const int rc = SADL_msgsPacker::packLandTrack(
-            scratch_arg0_, scratch_arg1_, kIdentHostile, kPlatTank, 2,
+            scratch_arg0_, scratch_arg1_,
+            kSentinelTrackIdent, kSentinelTrackPlat, kSentinelTrackEnv,
             kSentinelAltFt, kSentinelLat, kSentinelLon,
             kSentinelCourseDeg, kSentinelSpeedKt, scratch_out_);
         const std::string csv = edToStd(scratch_out_);
@@ -596,8 +608,10 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         map.col_count = static_cast<int>(cols.size());
         map.src_tn = findStringCol(cols, kSentinelSrcTn);
         map.track_tn = findStringCol(cols, kSentinelTrkTn, map.src_tn);
-        map.identity = findIntCol(cols, kIdentHostile, {map.src_tn, map.track_tn});
-        map.platform = findIntCol(cols, kPlatTank, {map.src_tn, map.track_tn, map.identity});
+        const int env_col = findIntCol(cols, kSentinelTrackEnv, {map.src_tn, map.track_tn});
+        map.identity = findIntCol(cols, kSentinelTrackIdent, {map.src_tn, map.track_tn, env_col});
+        map.platform = findIntCol(cols, kSentinelTrackPlat,
+                                  {map.src_tn, map.track_tn, env_col, map.identity});
         map.lat = findNumericCol(cols, kSentinelLat, kGeoToleranceDeg);
         map.lon = findNumericCol(cols, kSentinelLon, kGeoToleranceDeg, {map.lat});
         map.alt = findNumericCol(cols, kSentinelAltFt, kAltToleranceFt, {map.lat, map.lon});
@@ -609,11 +623,15 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         const bool acc_ok = parsed && verifySadlParserAccessors(
             csv, &SADL_msgsParser::J3_5::getIdx, &SADL_msgsParser::J3_5::getLastIdx, detail);
         map.valid = parsed && acc_ok && map.src_tn > 0 && map.track_tn > 0 &&
+                    env_col > 0 && map.identity > 0 && map.platform > 0 &&
+                    map.identity != env_col && map.platform != env_col &&
+                    map.identity != map.platform &&
                     map.lat > 0 && map.lon > 0 && map.alt > 0;
         j3_5_map_ = map;
         std::ostringstream sub;
         sub << "SADL.J3_5(rc=" << rc << ",ok=" << map.valid
-            << "," << detail << ",csv=\"" << csv << "\")";
+            << ",envCol=" << env_col << ",identCol=" << map.identity
+            << ",platCol=" << map.platform << "," << detail << ",csv=\"" << csv << "\")";
         emitSubTest(sub.str());
     }
 
