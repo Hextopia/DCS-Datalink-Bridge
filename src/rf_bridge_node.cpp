@@ -1,0 +1,1003 @@
+#include "rf_bridge_node.hpp"
+
+#include "rtti_checker.hpp"
+
+#include <malloc.h>
+
+#include <algorithm>
+#include <bitset>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <string_view>
+
+namespace MapCoordsSpace {
+class MapCoords {
+public:
+    // Exact mangled symbols verified in WorldGeneral.def:
+    // ?GetCoords@MapCoords@MapCoordsSpace@@SAXNNAEAN0@Z
+    DCS_DLLIMPORT static void GetCoords(double lat_deg, double lon_deg,
+                                        double& out_x, double& out_z);
+    // ?LatLon@MapCoords@MapCoordsSpace@@SAXNNAEAN0@Z
+    DCS_DLLIMPORT static void LatLon(double x, double z,
+                                     double& out_lat_deg, double& out_lon_deg);
+};
+}  // namespace MapCoordsSpace
+
+class wControl;
+// ?getGroup@@YAPEAVwControl@@PEBVMovingObject@@@Z
+DCS_DLLIMPORT wControl* getGroup(const MovingObject* unit);
+
+// ?GetModelTime@wTime@@SANXZ (World.def)
+class wTime {
+public:
+    DCS_DLLIMPORT static double GetModelTime();
+};
+
+namespace dcs_bridge {
+namespace {
+
+constexpr std::size_t kMaxBridgeSlots = 31u;  // Slots 0..30 -> 7701..7737 / 77701..77737.
+constexpr std::size_t kTransiverOwnerBytes = wDatalinkCommunicator::kTransiverOwnerSize;
+constexpr std::size_t kStatusBytes = sizeof(DlinkNetSendTransiverStatusCmn);
+constexpr std::size_t kDlCommBytes = sizeof(wDatalinkCommunicator);
+
+constexpr double kLink16FreqHz = 1092500000.0;
+constexpr double kLink16BwHz = 3000000.0;
+constexpr double kSadlFreqHz = 422750000.0;
+constexpr double kSadlBwHz = 20000.0;
+constexpr double kRxSensitivityVm = 2.5e-6;
+constexpr double kTxPowerW = 100.0;
+
+constexpr double kAttachHalfExtentM = 25.0;
+constexpr double kSenderHalfExtentM = 50.0;
+constexpr double kRadToDeg = 57.295779513082320876;
+constexpr double kMsToKnots = 1.9438444924406047;
+constexpr double kMetersToFeet = 3.280839895013123;
+constexpr double kAirborneSpeedThresholdMs = 20.0;  // Safe kinematic heuristic (unverified wsType).
+constexpr double kRecipientStaleSec = 60.0;
+
+constexpr int kMaxBoxCandidates = 64;
+constexpr int kMaxFallbackCandidates = 4096;
+constexpr std::size_t kObjectIdOffset = 0x1Cu;
+constexpr std::size_t kLinkHostOffset = 0x100u;
+
+struct DispatchEntry {
+    DcsBridgeRuntime* runtime = nullptr;
+    ObjectID node_id = 0;
+    TxChannel channel = TxChannel::Sadl;
+    void* orig_fn = nullptr;
+    bool owning = false;
+};
+
+// Accessed strictly on DCS's main simulation thread (no background threads).
+std::unordered_map<const void*, DispatchEntry> g_comm_dispatch;
+
+std::string edToStd(const ed::string* s) {
+    if (s == nullptr || s->c_str() == nullptr || s->size() == 0u) {
+        return {};
+    }
+    return std::string(s->c_str(), s->size());
+}
+
+ObjectID readObjectId(const void* moving_obj) noexcept {
+    const auto* bytes = static_cast<const std::byte*>(moving_obj);
+    ObjectID id = 0u;
+    std::memcpy(&id, bytes + kObjectIdOffset, sizeof(id));
+    return id;
+}
+
+double computeSpeedMs(const osg::Vec3f* vel) noexcept {
+    if (vel == nullptr) {
+        return 0.0;
+    }
+    return std::sqrt(static_cast<double>(vel->x) * vel->x +
+                     static_cast<double>(vel->y) * vel->y +
+                     static_cast<double>(vel->z) * vel->z);
+}
+
+double computeCourseDeg(const osg::Vec3f* vel) noexcept {
+    if (vel == nullptr) {
+        return 0.0;
+    }
+    // DCS world coordinates: X = North, Y = Up, Z = East.
+    double deg = std::atan2(static_cast<double>(vel->z), static_cast<double>(vel->x)) * kRadToDeg;
+    if (deg < 0.0) {
+        deg += 360.0;
+    }
+    return deg;
+}
+
+bool isValidCoalition(int coalition) noexcept {
+    return coalition == kCoalitionRed || coalition == kCoalitionBlue;
+}
+
+}  // namespace
+
+bool DcsBridgeRuntime::EngineBindings::ready() const noexcept {
+    return h_wradio != nullptr &&
+           h_edcore != nullptr &&
+           h_worldgen != nullptr &&
+           h_edobjects != nullptr &&
+           h_world != nullptr &&
+           pp_vi_obj_mgr != nullptr &&
+           pp_world_mgr != nullptr &&
+           link_ctor != nullptr &&
+           link_dtor != nullptr &&
+           link_set != nullptr &&
+           get_box_list != nullptr &&
+           mo_coalition != nullptr &&
+           mo_get_point != nullptr &&
+           mo_is_dead != nullptr &&
+           mo_velocity != nullptr &&
+           mo_get_name != nullptr &&
+           tr_ctor != nullptr &&
+           tr_dtor != nullptr &&
+           tr_set_body != nullptr &&
+           tr_set_devices != nullptr &&
+           tr_set_exact_freq != nullptr &&
+           tr_set_bw != nullptr &&
+           tr_set_mod != nullptr &&
+           tr_set_freq_sel != nullptr &&
+           tr_set_rx != nullptr &&
+           tr_set_tx != nullptr &&
+           tr_update != nullptr &&
+           status_ctor != nullptr &&
+           dl_ctor != nullptr &&
+           dl_dtor != nullptr &&
+           dl_send_msg != nullptr &&
+           dl_get_comm != nullptr &&
+           dl_set_rx_bits != nullptr &&
+           comm_set_default_bits != nullptr &&
+           dl_recv_target != nullptr;
+}
+
+DcsBridgeRuntime::DcsBridgeRuntime()
+    : core_(cfg_, codec_, *this, *this) {
+    resetScratchTxMsg();
+    core_.setDiagnosticLogger([](std::string_view line) { dcsLog(line); });
+}
+
+DcsBridgeRuntime::~DcsBridgeRuntime() {
+    onMissionStop();
+}
+
+void DcsBridgeRuntime::resetScratchTxMsg() noexcept {
+    std::memset(&scratch_tx_msg_, 0, sizeof(scratch_tx_msg_));
+    scratch_tx_msg_.message.storage.sso_buf[0] = '\0';
+    scratch_tx_msg_.message.length = 0u;
+    scratch_tx_msg_.message.capacity = 15u;
+}
+
+void DcsBridgeRuntime::prepareTxMsg(ObjectID sender_id, std::string_view csv) noexcept {
+    scratch_tx_msg_.senderID = sender_id;
+    std::memset(scratch_tx_msg_._unknown_0x04, 0, sizeof(scratch_tx_msg_._unknown_0x04));
+    scratch_tx_msg_.is_text_info = true;  // +0x75 MUST be true for text datalinks.
+    std::memset(scratch_tx_msg_._pad_0x76, 0, sizeof(scratch_tx_msg_._pad_0x76));
+    std::memset(scratch_tx_msg_._unknown_0x98, 0, sizeof(scratch_tx_msg_._unknown_0x98));
+
+    std::string z(csv);
+    scratch_tx_msg_.message.assign_via_edcore(z.c_str());
+}
+
+bool DcsBridgeRuntime::refreshBindings() noexcept {
+    const HMODULE h_wradio = GetModuleHandleW(L"wRadio.dll");
+    const HMODULE h_edcore = GetModuleHandleW(L"edCore.dll");
+    const HMODULE h_worldgen = GetModuleHandleW(L"WorldGeneral.dll");
+    const HMODULE h_edobjects = GetModuleHandleW(L"edObjects.dll");
+    const HMODULE h_world = GetModuleHandleW(L"World.dll");
+
+    const bool edcore_changed = (h_edcore != api_.h_edcore);
+    if (edcore_changed) {
+        resetScratchTxMsg();
+    }
+
+    const bool any_changed =
+        h_wradio != api_.h_wradio ||
+        h_edcore != api_.h_edcore ||
+        h_worldgen != api_.h_worldgen ||
+        h_edobjects != api_.h_edobjects ||
+        h_world != api_.h_world;
+
+    if (!any_changed && api_.ready()) {
+        return true;
+    }
+
+    api_ = EngineBindings{};
+    api_.h_wradio = h_wradio;
+    api_.h_edcore = h_edcore;
+    api_.h_worldgen = h_worldgen;
+    api_.h_edobjects = h_edobjects;
+    api_.h_world = h_world;
+
+    // DATA exports return T**; always dereference and null-check both levels at call sites.
+    (void)dcs::resolveSymbol(L"edObjects.dll", "?instance@viObjectManager@@2PEAV1@EA",
+                             api_.pp_vi_obj_mgr);
+    (void)dcs::resolveSymbol(L"WorldGeneral.dll", "?globalWorldManager@@3PEAVWorldManager@@EA",
+                             api_.pp_world_mgr);
+
+    (void)dcs::resolveSymbol(L"edCore.dll", "??0LinkBase@@QEAA@XZ", api_.link_ctor);
+    (void)dcs::resolveSymbol(L"edCore.dll", "??1LinkBase@@QEAA@XZ", api_.link_dtor);
+    (void)dcs::resolveSymbol(L"edCore.dll", "?Set@LinkBase@@IEAAXPEAVLinkHost@@@Z", api_.link_set);
+
+    (void)dcs::resolveSymbol(L"edObjects.dll",
+                             "?GetBoxList@viObjectManager@@QEAAHAEBVVec3f@osg@@0PEAPEAVviObject@@HI@Z",
+                             api_.get_box_list);
+    (void)dcs::resolveSymbol(L"WorldGeneral.dll", "?ID_OF_Human@WorldManager@@QEAAIXZ",
+                             api_.id_of_human);
+    (void)dcs::resolveSymbol(L"WorldGeneral.dll",
+                             "?Coalition@MovingObject@@QEBA?BW4wcCoalitionName@@XZ",
+                             api_.mo_coalition);
+    (void)dcs::resolveSymbol(L"WorldGeneral.dll",
+                             "?GetPoint@MovingObject@@UEAA?AVVec3d@osg@@XZ",
+                             api_.mo_get_point);
+    (void)dcs::resolveSymbol(L"WorldGeneral.dll", "?IsDead@MovingObject@@UEBA_NXZ",
+                             api_.mo_is_dead);
+    (void)dcs::resolveSymbol(L"WorldGeneral.dll",
+                             "?VectorVelocity@MovingObject@@UEBAAEBVVec3f@osg@@XZ",
+                             api_.mo_velocity);
+    (void)dcs::resolveSymbol(L"WorldGeneral.dll",
+                             "?getName@MovingObject@@QEBAAEBV?$basic_string@D@ed@@XZ",
+                             api_.mo_get_name);
+
+    (void)dcs::resolveSymbol(L"wRadio.dll", "??0wTransiverOwner@@QEAA@_N@Z", api_.tr_ctor);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "??1wTransiverOwner@@UEAA@XZ", api_.tr_dtor);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "?setBody@wTransiver@@UEAAXPEAVviObject@@@Z",
+                             api_.tr_set_body);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "?setDevices@wTransiver@@UEAAXNN@Z",
+                             api_.tr_set_devices);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "?setExactFrequency@wTransiver@@UEAAXN@Z",
+                             api_.tr_set_exact_freq);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "?setBandWidth@wTransiver@@UEAAXN@Z",
+                             api_.tr_set_bw);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "?setModulation@wTransiver@@UEAAXW4wModulation@@@Z",
+                             api_.tr_set_mod);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "?setUseFrequencySelectivity@wTransiver@@UEAAX_N0@Z",
+                             api_.tr_set_freq_sel);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "?setReceiverOnOff@wTransiver@@UEAAX_N@Z",
+                             api_.tr_set_rx);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "?setTransmitterOnOff@wTransiver@@UEAAX_N@Z",
+                             api_.tr_set_tx);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "?update@wTransiver@@UEAAXXZ", api_.tr_update);
+
+    (void)dcs::resolveSymbol(
+        L"wRadio.dll",
+        "??0DlinkNetSendTransiverStatusCmn@@QEAA@W4DatalinkTypes@@V?$cPointerTemplate@VMovingObject@@@@@Z",
+        api_.status_ctor);
+    (void)dcs::resolveSymbol(
+        L"wRadio.dll",
+        "??0wDatalinkCommunicator@@QEAA@V?$cPointerTemplate@VMovingObject@@@@IIPEAVIwTransiver@@W4DatalinkTypes@@PEAVNetSendTransiverStatus@0@@Z",
+        api_.dl_ctor);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "??1wDatalinkCommunicator@@UEAA@XZ", api_.dl_dtor);
+    (void)dcs::resolveSymbol(L"wRadio.dll",
+                             "?send_msg@wDatalinkCommunicator@@UEAAXAEBUdatalink_msg@@@Z",
+                             api_.dl_send_msg);
+    (void)dcs::resolveSymbol(L"wRadio.dll",
+                             "?getCommunicator@wDatalinkCommunicator@@UEAAAEAVwCommunicator@@XZ",
+                             api_.dl_get_comm);
+    (void)dcs::resolveSymbol(L"wRadio.dll",
+                             "?setEnabledReceiverBits@wDatalinkCommunicator@@UEAAXAEBV?$bitset@$0CA@@std@@@Z",
+                             api_.dl_set_rx_bits);
+    (void)dcs::resolveSymbol(L"wRadio.dll",
+                             "?setDefaultTransceiversBits@wCommunicator@@UEAAXAEBV?$bitset@$0CA@@std@@@Z",
+                             api_.comm_set_default_bits);
+    (void)dcs::resolveSymbol(L"wRadio.dll",
+                             "?getDL_type@wDatalinkCommunicatorCmn@@QEBA?AW4DatalinkTypes@@XZ",
+                             api_.dl_get_type);
+    (void)dcs::resolveSymbol(L"wRadio.dll",
+                             "?receive_msg@wDatalinkCommunicator@@UEAAXAEBUdatalink_msg@@@Z",
+                             api_.dl_recv_target);
+
+    return api_.ready();
+}
+
+void DcsBridgeRuntime::onMissionStart(bool is_multiplayer) {
+    onMissionStop();
+    is_multiplayer_ = is_multiplayer;
+    mission_active_ = true;
+    fallback_scan_done_ = false;
+    has_last_step_time_ = false;
+    last_step_time_ = 0.0;
+    current_model_time_ = 0.0;
+    codec_ready_ = false;
+
+    if (!refreshBindings()) {
+        dcsLog("onMissionStart: required DCS engine symbols unavailable; bridging disabled");
+        return;
+    }
+
+    codec_.refreshModuleHandles();
+    std::string report;
+    codec_ready_ = codec_.runCodecSelfTest(report);
+    if (!codec_ready_) {
+        return;
+    }
+    core_.reset();
+    dcsLog(is_multiplayer_ ? "Started in MP mode" : "Started in SP mode");
+}
+
+void DcsBridgeRuntime::onMissionStop() {
+    detachAllNodes();
+    entity_cache_.clear();
+    core_.reset();
+    mission_active_ = false;
+    fallback_scan_done_ = false;
+    has_last_step_time_ = false;
+    last_step_time_ = 0.0;
+    current_model_time_ = 0.0;
+    slot_used_mask_ = 0u;
+}
+
+void DcsBridgeRuntime::configure(const BridgeConfig& cfg) {
+    cfg_ = cfg;
+    normalizeConfig(cfg_);
+    core_.configure(cfg_);
+}
+
+cPointerTemplate<MovingObject> DcsBridgeRuntime::makeObjectLink(void* moving_obj) const noexcept {
+    cPointerTemplate<MovingObject> link{};
+    if (moving_obj == nullptr || api_.link_ctor == nullptr || api_.link_set == nullptr) {
+        return link;
+    }
+    api_.link_ctor(&link);
+    auto* host = static_cast<std::byte*>(moving_obj) + kLinkHostOffset;
+    api_.link_set(&link, host);
+    return link;
+}
+
+void* DcsBridgeRuntime::findMovingObjectInBox(ObjectID id, double x, double z,
+                                              double y_min, double y_max,
+                                              double xz_half_extent_m) const noexcept {
+    if (!api_.ready() || !api_.pp_vi_obj_mgr || !*api_.pp_vi_obj_mgr) {
+        return nullptr;
+    }
+
+    const float hx = static_cast<float>(xz_half_extent_m);
+    const osg::Vec3f min_pt{static_cast<float>(x) - hx,
+                            static_cast<float>(y_min),
+                            static_cast<float>(z) - hx};
+    const osg::Vec3f max_pt{static_cast<float>(x) + hx,
+                            static_cast<float>(y_max),
+                            static_cast<float>(z) + hx};
+
+    void* candidates[kMaxBoxCandidates]{};
+    const int count = api_.get_box_list(*api_.pp_vi_obj_mgr, min_pt, max_pt,
+                                        candidates, kMaxBoxCandidates, 0xFFFFFFFFu);
+    for (int i = 0; i < count && i < kMaxBoxCandidates; ++i) {
+        void* obj = candidates[i];
+        if (obj == nullptr || !isMovingObjectRtti(obj)) {
+            continue;
+        }
+        if (readObjectId(obj) != id) {
+            continue;
+        }
+        if (api_.mo_is_dead(obj)) {
+            return nullptr;
+        }
+        return obj;
+    }
+    return nullptr;
+}
+
+std::optional<std::size_t> DcsBridgeRuntime::allocSlot() noexcept {
+    for (std::size_t i = 0u; i < kMaxBridgeSlots; ++i) {
+        const std::uint32_t bit = 1u << static_cast<unsigned>(i);
+        if ((slot_used_mask_ & bit) == 0u) {
+            slot_used_mask_ |= bit;
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+void DcsBridgeRuntime::releaseSlot(std::size_t slot) noexcept {
+    if (slot < kMaxBridgeSlots) {
+        slot_used_mask_ &= ~(1u << static_cast<unsigned>(slot));
+    }
+}
+
+bool DcsBridgeRuntime::createOwnedTerminal(TerminalHandle& out, void* moving_obj,
+                                           DatalinkTypes dl_type, double freq_hz,
+                                           double bandwidth_hz, ObjectID node_id,
+                                           TxChannel channel, void* thunk_fn) noexcept {
+    out = TerminalHandle{};
+    out.transiver = _aligned_malloc(kTransiverOwnerBytes, 16u);
+    out.status = _aligned_malloc(kStatusBytes, alignof(DlinkNetSendTransiverStatusCmn));
+    out.comm = _aligned_malloc(kDlCommBytes, 16u);
+    if (!out.transiver || !out.status || !out.comm) {
+        if (out.comm) _aligned_free(out.comm);
+        if (out.status) _aligned_free(out.status);
+        if (out.transiver) _aligned_free(out.transiver);
+        out = TerminalHandle{};
+        return false;
+    }
+
+    std::memset(out.transiver, 0, kTransiverOwnerBytes);
+    std::memset(out.status, 0, kStatusBytes);
+    std::memset(out.comm, 0, kDlCommBytes);
+    out.owned = true;
+
+    api_.tr_ctor(out.transiver, false);
+    api_.tr_set_body(out.transiver, moving_obj);
+    api_.tr_set_devices(out.transiver, kRxSensitivityVm, kTxPowerW);
+    api_.tr_set_exact_freq(out.transiver, freq_hz);
+    api_.tr_set_bw(out.transiver, bandwidth_hz);
+    api_.tr_set_mod(out.transiver, 0);
+    api_.tr_set_freq_sel(out.transiver, true, true);
+
+    // Re-initialize a fresh LinkBase for each by-value call (callee consumes its copy).
+    auto status_link = makeObjectLink(moving_obj);
+    api_.status_ctor(out.status, dl_type, status_link);
+
+    auto comm_link = makeObjectLink(moving_obj);
+    api_.dl_ctor(out.comm, comm_link, COMM_NET_FLAG_DATALINK, COMM_NET_FLAG_DATALINK,
+                 out.transiver, dl_type, out.status);
+
+    void* const vptr = *reinterpret_cast<void* const*>(out.comm);
+    const ModuleBounds owner_bounds = queryModuleBoundsForAddress(vptr);
+    if (!out.hook.install(out.comm, api_.dl_recv_target, thunk_fn, owner_bounds, true)) {
+        dcsLog("Failed to install shadow vtable hook on owned wDatalinkCommunicator");
+        destroyTerminal(out);
+        return false;
+    }
+
+    g_comm_dispatch[out.comm] = DispatchEntry{
+        this, node_id, channel, out.hook.originalFn(), true};
+
+    const std::bitset<32> bit0(1u);
+    api_.tr_set_rx(out.transiver, true);
+    api_.tr_update(out.transiver);
+    api_.dl_set_rx_bits(out.comm, bit0);
+    api_.tr_set_tx(out.transiver, true);
+    if (void* embedded_comm = api_.dl_get_comm(out.comm)) {
+        api_.comm_set_default_bits(embedded_comm, bit0);
+    }
+    return true;
+}
+
+bool DcsBridgeRuntime::tryBorrowLink16Terminal(TerminalHandle& out, ObjectID node_id,
+                                               void* thunk_fn) noexcept {
+    out = TerminalHandle{};
+    wCommunicator* existing = wCommunicator::getById(node_id);
+    if (existing == nullptr || api_.dl_get_type == nullptr) {
+        return false;
+    }
+
+    void* const vptr = *reinterpret_cast<void* const*>(existing);
+    const ModuleBounds owner_bounds = queryModuleBoundsForAddress(vptr);
+    if (owner_bounds.base == 0u ||
+        (!hasMsvcRttiBase(existing, ".?AVwDatalinkCommunicator@@", owner_bounds) &&
+         !hasMsvcRttiBase(existing, ".?AVwDatalinkCommunicatorCmn@@", owner_bounds))) {
+        return false;
+    }
+
+    if (api_.dl_get_type(existing) != DATALINK_TYPE_LINK16) {
+        return false;
+    }
+
+    if (!out.hook.install(existing, api_.dl_recv_target, thunk_fn, owner_bounds, false)) {
+        std::ostringstream oss;
+        oss << "Borrowed Link-16 terminal on unit " << node_id
+            << " overrides receive_msg or crosses module bounds; skipping hook safely";
+        dcsLog(oss.str());
+        return false;
+    }
+
+    out.comm = existing;
+    out.owned = false;
+    g_comm_dispatch[out.comm] = DispatchEntry{
+        this, node_id, TxChannel::Link16, out.hook.originalFn(), false};
+
+    std::ostringstream oss;
+    oss << "Borrowed existing Link-16 terminal on unit " << node_id;
+    dcsLog(oss.str());
+    return true;
+}
+
+void DcsBridgeRuntime::destroyTerminal(TerminalHandle& term) noexcept {
+    if (term.comm != nullptr) {
+        g_comm_dispatch.erase(term.comm);
+    }
+    term.hook.restore();
+
+    if (!term.owned) {
+        // Borrowed terminals are engine-owned: never disable transceivers or invoke dtors.
+        term.comm = nullptr;
+        term.status = nullptr;
+        term.transiver = nullptr;
+        return;
+    }
+
+    if (term.transiver != nullptr && api_.tr_set_tx != nullptr && api_.tr_set_rx != nullptr) {
+        api_.tr_set_tx(term.transiver, false);
+        api_.tr_set_rx(term.transiver, false);
+    }
+    if (term.comm != nullptr && api_.dl_dtor != nullptr) {
+        api_.dl_dtor(term.comm);
+    }
+    if (term.status != nullptr) {
+        // DlinkNetSendTransiverStatusCmn dtor is not exported in wRadio.def; invoke scalar
+        // deleting dtor slot 0 with flag=0 (no cross-DLL operator delete).
+        void* const* vptr = *reinterpret_cast<void* const* const*>(term.status);
+        const ModuleBounds wradio_bounds = queryModuleBoundsForAddress(vptr);
+        if (vptr != nullptr && wradio_bounds.contains(vptr, sizeof(void*)) &&
+            vptr[0] != nullptr && wradio_bounds.contains(vptr[0], 1u)) {
+            using ScalarDtorFn = void(__fastcall*)(void*, unsigned int);
+            reinterpret_cast<ScalarDtorFn>(vptr[0])(term.status, 0u);
+        }
+    }
+    if (term.transiver != nullptr && api_.tr_dtor != nullptr) {
+        api_.tr_dtor(term.transiver);
+    }
+
+    if (term.comm != nullptr) _aligned_free(term.comm);
+    if (term.status != nullptr) _aligned_free(term.status);
+    if (term.transiver != nullptr) _aligned_free(term.transiver);
+
+    term = TerminalHandle{};
+}
+
+void DcsBridgeRuntime::cacheEntityFromPointer(void* moving_obj, ObjectID id, int coalition,
+                                              double now_sec, std::optional<TxChannel> channel) {
+    osg::Vec3d pt{};
+    api_.mo_get_point(moving_obj, &pt);
+    const osg::Vec3f* vel = api_.mo_velocity(moving_obj);
+    const double speed_ms = computeSpeedMs(vel);
+    void* const grp = getGroup(static_cast<const MovingObject*>(moving_obj));
+
+    auto& ce = entity_cache_[id];
+    ce.info.object_id = id;
+    ce.info.coalition = coalition;
+    ce.info.is_air = (speed_ms >= kAirborneSpeedThresholdMs);
+    ce.info.group_key = (grp != nullptr)
+                            ? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(grp))
+                            : static_cast<std::uint64_t>(id);
+    ce.x = pt.x;
+    ce.y = pt.y;
+    ce.z = pt.z;
+    ce.last_seen_sec = now_sec;
+    if (channel.has_value()) {
+        if (*channel == TxChannel::Link16) {
+            ce.seen_l16 = true;
+        } else {
+            ce.seen_sadl = true;
+        }
+    }
+}
+
+void DcsBridgeRuntime::updateNodeKinematics(BridgeNode& node, double now_sec) {
+    osg::Vec3d pt{};
+    api_.mo_get_point(node.moving_obj, &pt);
+    node.last_x = pt.x;
+    node.last_y = pt.y;
+    node.last_z = pt.z;
+
+    double lat_deg = 0.0;
+    double lon_deg = 0.0;
+    MapCoordsSpace::MapCoords::LatLon(pt.x, pt.z, lat_deg, lon_deg);
+    const osg::Vec3f* vel = api_.mo_velocity(node.moving_obj);
+    const double speed_ms = computeSpeedMs(vel);
+
+    NodeDescriptor desc{};
+    desc.object_id = node.object_id;
+    desc.coalition = node.coalition;
+    desc.is_air = (speed_ms >= kAirborneSpeedThresholdMs);
+    desc.slot = node.slot;
+    desc.callsign = sanitizeCallsign(edToStd(api_.mo_get_name(node.moving_obj)));
+    desc.lat_deg = lat_deg;
+    desc.lon_deg = lon_deg;
+    desc.alt_ft = pt.y * kMetersToFeet;
+    desc.course_deg = computeCourseDeg(vel);
+    desc.speed_kt = speed_ms * kMsToKnots;
+    core_.addOrUpdateNode(desc);
+
+    cacheEntityFromPointer(node.moving_obj, node.object_id, node.coalition, now_sec, std::nullopt);
+}
+
+bool DcsBridgeRuntime::attachNode(const TaggedBacnUnit& unit) {
+    if (!isValidCoalition(unit.coalition)) {
+        return false;
+    }
+
+    void* moving_obj = findMovingObjectInBox(
+        unit.object_id, unit.x, unit.z,
+        unit.y - kAttachHalfExtentM, unit.y + kAttachHalfExtentM,
+        kAttachHalfExtentM);
+    if (moving_obj == nullptr) {
+        return false;
+    }
+
+    const int coalition = api_.mo_coalition(moving_obj);
+    if (!isValidCoalition(coalition)) {
+        return false;
+    }
+
+    auto existing = nodes_.find(unit.object_id);
+    if (existing != nodes_.end()) {
+        if (existing->second.moving_obj == moving_obj && existing->second.coalition == coalition) {
+            return true;
+        }
+        detachNode(unit.object_id);
+    }
+
+    const auto slot = allocSlot();
+    if (!slot.has_value()) {
+        dcsLog("All 31 BACN bridge slots in use; skipping additional unit");
+        return false;
+    }
+
+    BridgeNode node{};
+    node.object_id = unit.object_id;
+    node.moving_obj = moving_obj;
+    node.coalition = coalition;
+    node.slot = *slot;
+    node.last_x = unit.x;
+    node.last_y = unit.y;
+    node.last_z = unit.z;
+
+    if (!createOwnedTerminal(node.sadl, moving_obj, DATALINK_TYPE_SADL,
+                             kSadlFreqHz, kSadlBwHz, node.object_id,
+                             TxChannel::Sadl,
+                             reinterpret_cast<void*>(&DcsBridgeRuntime::onSadlReceiveThunk))) {
+        releaseSlot(*slot);
+        return false;
+    }
+
+    // Prefer borrowing an existing Link-16 terminal (e.g., stock E-3A) before creating an owned one.
+    const bool borrowed_l16 = tryBorrowLink16Terminal(
+        node.l16, node.object_id,
+        reinterpret_cast<void*>(&DcsBridgeRuntime::onLink16ReceiveThunk));
+    if (!borrowed_l16) {
+        if (wCommunicator::getById(node.object_id) != nullptr) {
+            std::ostringstream oss;
+            oss << "Existing wCommunicator present on unit " << node.object_id
+                << " without borrowable Link-16 receive_msg; SADL-only attach skipped";
+            dcsLog(oss.str());
+            destroyTerminal(node.sadl);
+            releaseSlot(*slot);
+            return false;
+        }
+        if (!createOwnedTerminal(
+                node.l16, moving_obj, DATALINK_TYPE_LINK16,
+                kLink16FreqHz, kLink16BwHz, node.object_id,
+                TxChannel::Link16,
+                reinterpret_cast<void*>(&DcsBridgeRuntime::onLink16ReceiveThunk))) {
+            destroyTerminal(node.sadl);
+            releaseSlot(*slot);
+            return false;
+        }
+    }
+
+    auto [it, inserted] = nodes_.emplace(node.object_id, std::move(node));
+    if (!inserted) {
+        destroyTerminal(node.l16);
+        destroyTerminal(node.sadl);
+        releaseSlot(node.slot);
+        return false;
+    }
+    updateNodeKinematics(it->second, current_model_time_);
+
+    std::ostringstream oss;
+    oss << "Attached BACN node id=" << it->second.object_id
+        << " coal=" << it->second.coalition
+        << " slot=" << it->second.slot
+        << " l16=" << (borrowed_l16 ? "borrowed" : "owned");
+    dcsLog(oss.str());
+    return true;
+}
+
+void DcsBridgeRuntime::detachNode(ObjectID object_id) noexcept {
+    auto it = nodes_.find(object_id);
+    if (it == nodes_.end()) {
+        return;
+    }
+    core_.removeNode(object_id);
+    destroyTerminal(it->second.l16);
+    destroyTerminal(it->second.sadl);
+    releaseSlot(it->second.slot);
+    nodes_.erase(it);
+}
+
+void DcsBridgeRuntime::detachAllNodes() noexcept {
+    for (auto& [id, node] : nodes_) {
+        (void)id;
+        destroyTerminal(node.l16);
+        destroyTerminal(node.sadl);
+        releaseSlot(node.slot);
+    }
+    nodes_.clear();
+}
+
+void DcsBridgeRuntime::syncBacnUnits(const std::vector<TaggedBacnUnit>& units) {
+    if (!mission_active_ || !codec_ready_ || !refreshBindings()) {
+        return;
+    }
+    const double now_sec = wTime::GetModelTime();
+    if (std::isfinite(now_sec)) {
+        current_model_time_ = now_sec;
+    }
+
+    std::unordered_map<ObjectID, bool> desired;
+    desired.reserve(units.size());
+    for (const auto& u : units) {
+        if (isValidCoalition(u.coalition)) {
+            desired[u.object_id] = true;
+            (void)attachNode(u);
+        }
+    }
+
+    std::vector<ObjectID> to_remove;
+    for (const auto& [id, node] : nodes_) {
+        (void)node;
+        if (desired.find(id) == desired.end()) {
+            to_remove.push_back(id);
+        }
+    }
+    for (ObjectID id : to_remove) {
+        detachNode(id);
+    }
+}
+
+void DcsBridgeRuntime::runOneTimeSpFallbackScan() {
+    if (!mission_active_ || !codec_ready_ || fallback_scan_done_ || !refreshBindings()) {
+        return;
+    }
+    if (is_multiplayer_ && !cfg_.allow_unsafe_mp_fallback) {
+        dcsLog("Mission hook unavailable in MP; refusing C++ fallback scan (allow_unsafe_mp_fallback=false)");
+        fallback_scan_done_ = true;
+        return;
+    }
+    fallback_scan_done_ = true;
+
+    if (!api_.pp_vi_obj_mgr || !*api_.pp_vi_obj_mgr) {
+        return;
+    }
+
+    const ObjectID human_id =
+        (api_.pp_world_mgr && *api_.pp_world_mgr && api_.id_of_human)
+            ? api_.id_of_human(*api_.pp_world_mgr)
+            : 0u;
+
+    const osg::Vec3f min_pt{-500000.0f, -5000.0f, -500000.0f};
+    const osg::Vec3f max_pt{500000.0f, 30000.0f, 500000.0f};
+    std::vector<void*> candidates(kMaxFallbackCandidates, nullptr);
+    const int count = api_.get_box_list(*api_.pp_vi_obj_mgr, min_pt, max_pt,
+                                        candidates.data(), kMaxFallbackCandidates, 0xFFFFFFFFu);
+
+    std::vector<TaggedBacnUnit> matched;
+    for (int i = 0; i < count && i < kMaxFallbackCandidates; ++i) {
+        void* obj = candidates[i];
+        if (obj == nullptr || !isMovingObjectRtti(obj) || api_.mo_is_dead(obj)) {
+            continue;
+        }
+        const ObjectID id = readObjectId(obj);
+        if (!cfg_.allow_human_relay && human_id != 0u && id == human_id) {
+            continue;
+        }
+        const int coalition = api_.mo_coalition(obj);
+        if (!isValidCoalition(coalition)) {
+            continue;
+        }
+        const std::string name = edToStd(api_.mo_get_name(obj));
+        if (!matchesBacnTag(name, cfg_.tag_token)) {
+            continue;
+        }
+        osg::Vec3d pt{};
+        api_.mo_get_point(obj, &pt);
+        matched.push_back(TaggedBacnUnit{id, pt.x, pt.y, pt.z, coalition});
+    }
+
+    std::ostringstream oss;
+    oss << "One-time SP fallback scan matched " << matched.size() << " BACN unit(s)";
+    dcsLog(oss.str());
+    syncBacnUnits(matched);
+}
+
+void DcsBridgeRuntime::step() {
+    if (!mission_active_ || !codec_ready_ || !refreshBindings()) {
+        return;
+    }
+
+    const double now_sec = wTime::GetModelTime();
+    if (!std::isfinite(now_sec)) {
+        return;
+    }
+    if (has_last_step_time_ && now_sec < last_step_time_) {
+        entity_cache_.clear();
+    } else if (has_last_step_time_ && (now_sec - last_step_time_) < cfg_.step_interval_sec) {
+        return;
+    }
+    has_last_step_time_ = true;
+    last_step_time_ = now_sec;
+    current_model_time_ = now_sec;
+
+    std::vector<ObjectID> dead_ids;
+    for (auto& [id, node] : nodes_) {
+        if (node.moving_obj == nullptr || api_.mo_is_dead(node.moving_obj)) {
+            dead_ids.push_back(id);
+            continue;
+        }
+        if (node.sadl.owned && node.sadl.transiver != nullptr) {
+            api_.tr_update(node.sadl.transiver);
+        }
+        if (node.l16.owned && node.l16.transiver != nullptr) {
+            api_.tr_update(node.l16.transiver);
+        }
+        updateNodeKinematics(node, now_sec);
+    }
+
+    for (ObjectID id : dead_ids) {
+        detachNode(id);
+    }
+
+    core_.step(now_sec);
+}
+
+std::optional<EntityInfo> DcsBridgeRuntime::lookupSender(std::uint32_t object_id,
+                                                         double lat_deg, double lon_deg) {
+    if (object_id == 0u || !api_.ready()) {
+        return std::nullopt;
+    }
+
+    auto cached = entity_cache_.find(object_id);
+    if (cached != entity_cache_.end() &&
+        (lat_deg == 0.0 && lon_deg == 0.0 ||
+         (current_model_time_ - cached->second.last_seen_sec) <= 5.0)) {
+        return cached->second.info;
+    }
+
+    if (lat_deg != 0.0 || lon_deg != 0.0) {
+        double x = 0.0;
+        double z = 0.0;
+        MapCoordsSpace::MapCoords::GetCoords(lat_deg, lon_deg, x, z);
+        if (void* mo = findMovingObjectInBox(object_id, x, z, -5000.0, 30000.0,
+                                             kSenderHalfExtentM)) {
+            const int coalition = api_.mo_coalition(mo);
+            if (isValidCoalition(coalition)) {
+                cacheEntityFromPointer(mo, object_id, coalition, current_model_time_, std::nullopt);
+                return entity_cache_[object_id].info;
+            }
+        }
+    }
+
+    if (cached != entity_cache_.end()) {
+        return cached->second.info;
+    }
+    return std::nullopt;
+}
+
+bool DcsBridgeRuntime::shouldUseMailFallback() const noexcept {
+    switch (cfg_.mp_mail_fallback) {
+        case MpMailFallbackMode::ForceOn:
+            return true;
+        case MpMailFallbackMode::ForceOff:
+            return false;
+        case MpMailFallbackMode::Auto:
+            return is_multiplayer_;
+    }
+    return false;
+}
+
+bool DcsBridgeRuntime::passesHorizonCheck(double x1, double y1, double z1,
+                                          double x2, double y2, double z2) noexcept {
+    const double h1 = std::max(0.0, y1);
+    const double h2 = std::max(0.0, y2);
+    const double horizon_km = 4.12 * (std::sqrt(h1) + std::sqrt(h2));
+    const double dist_km = std::hypot(x2 - x1, z2 - z1) / 1000.0;
+    return dist_km <= horizon_km;
+}
+
+void DcsBridgeRuntime::send(std::uint32_t node_object_id, const TxEnvelope& env) {
+    if (!mission_active_ || !codec_ready_ || env.csv.empty() || !api_.ready()) {
+        return;
+    }
+    auto it = nodes_.find(node_object_id);
+    if (it == nodes_.end()) {
+        return;
+    }
+
+    const BridgeNode& node = it->second;
+    const ObjectID sender_id = (env.sender_id != 0u) ? env.sender_id : node_object_id;
+    prepareTxMsg(sender_id, env.csv);
+
+    TerminalHandle* term = (env.channel == TxChannel::Link16)
+                               ? &it->second.l16
+                               : &it->second.sadl;
+    if (term->comm != nullptr) {
+        api_.dl_send_msg(term->comm, scratch_tx_msg_);
+    }
+
+    if (!shouldUseMailFallback()) {
+        return;
+    }
+
+    const auto slot = static_cast<unsigned char>(env.channel);
+    bool sent_to_any = false;
+    for (const auto& [target_id, ce] : entity_cache_) {
+        if (target_id == node_object_id || target_id == sender_id ||
+            ce.info.coalition != node.coalition ||
+            (current_model_time_ - ce.last_seen_sec) > kRecipientStaleSec) {
+            continue;
+        }
+        const bool band_match =
+            (env.channel == TxChannel::Link16) ? ce.seen_l16 : ce.seen_sadl;
+        if (!band_match) {
+            continue;
+        }
+        if (cfg_.mp_mail_los_check &&
+            !passesHorizonCheck(node.last_x, node.last_y, node.last_z, ce.x, ce.y, ce.z)) {
+            continue;
+        }
+        wCommMail::sendDlnkMessage(target_id, slot, scratch_tx_msg_, 0);
+        sent_to_any = true;
+    }
+    if (!sent_to_any) {
+        wCommMail::sendDlnkMessage(sender_id, slot, scratch_tx_msg_, 0);
+    }
+}
+
+void __fastcall DcsBridgeRuntime::onLink16ReceiveThunk(void* self, const datalink_msg& msg) {
+    auto it = g_comm_dispatch.find(self);
+    if (it == g_comm_dispatch.end() || it->second.runtime == nullptr) {
+        return;
+    }
+    const DispatchEntry entry = it->second;
+    entry.runtime->handleReceive(self, TxChannel::Link16, msg);
+    if (!entry.owning && entry.orig_fn != nullptr) {
+        using RecvFn = void(__fastcall*)(void*, const datalink_msg&);
+        reinterpret_cast<RecvFn>(entry.orig_fn)(self, msg);
+    }
+}
+
+void __fastcall DcsBridgeRuntime::onSadlReceiveThunk(void* self, const datalink_msg& msg) {
+    auto it = g_comm_dispatch.find(self);
+    if (it == g_comm_dispatch.end() || it->second.runtime == nullptr) {
+        return;
+    }
+    const DispatchEntry entry = it->second;
+    entry.runtime->handleReceive(self, TxChannel::Sadl, msg);
+    if (!entry.owning && entry.orig_fn != nullptr) {
+        using RecvFn = void(__fastcall*)(void*, const datalink_msg&);
+        reinterpret_cast<RecvFn>(entry.orig_fn)(self, msg);
+    }
+}
+
+void DcsBridgeRuntime::handleReceive(const void* comm, TxChannel channel,
+                                     const datalink_msg& msg) {
+    auto it = g_comm_dispatch.find(comm);
+    if (it == g_comm_dispatch.end() || !mission_active_ || !codec_ready_) {
+        return;
+    }
+    if (!msg.is_text_info || msg.message.c_str() == nullptr || msg.message.size() == 0u) {
+        return;
+    }
+
+    const double now_sec = wTime::GetModelTime();
+    if (std::isfinite(now_sec)) {
+        current_model_time_ = now_sec;
+    }
+
+    const std::string_view csv(msg.message.c_str(), msg.message.size());
+    if (channel == TxChannel::Link16) {
+        core_.onLink16Message(it->second.node_id, msg.senderID, csv, current_model_time_);
+    } else {
+        core_.onSadlMessage(it->second.node_id, msg.senderID, csv, current_model_time_);
+    }
+
+    // Update band flags after core_ calls lookupSender so newly cached senders are tagged immediately.
+    if (msg.senderID != 0u) {
+        auto ce = entity_cache_.find(msg.senderID);
+        if (ce != entity_cache_.end()) {
+            ce->second.last_seen_sec = current_model_time_;
+            if (channel == TxChannel::Link16) {
+                ce->second.seen_l16 = true;
+            } else {
+                ce->second.seen_sadl = true;
+            }
+        }
+    }
+}
+
+}  // namespace dcs_bridge

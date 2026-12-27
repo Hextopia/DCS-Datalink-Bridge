@@ -1,0 +1,245 @@
+#include "bridge_config.hpp"
+#include "bridge_types.hpp"
+#include "rf_bridge_node.hpp"
+
+#include "dcs_sdk_abi.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// Exact Lua 5.1 C API imports verified verbatim in third_party/dcs-cpp-sdk-reference/def/lua.def.
+extern "C" {
+using lua_CFunction = int (*)(lua_State* L);
+
+constexpr int kLuaTBoolean = 1;
+constexpr int kLuaTNumber = 3;
+constexpr int kLuaTString = 4;
+constexpr int kLuaTTable = 5;
+
+__declspec(dllimport) void lua_createtable(lua_State* L, int narr, int nrec);
+__declspec(dllimport) void lua_getfield(lua_State* L, int idx, const char* k);
+__declspec(dllimport) int lua_gettop(lua_State* L);
+__declspec(dllimport) int lua_isnumber(lua_State* L, int idx);
+__declspec(dllimport) int lua_isstring(lua_State* L, int idx);
+__declspec(dllimport) int lua_next(lua_State* L, int idx);
+__declspec(dllimport) void lua_pushboolean(lua_State* L, int b);
+__declspec(dllimport) void lua_pushcclosure(lua_State* L, lua_CFunction fn, int n);
+__declspec(dllimport) void lua_pushnil(lua_State* L);
+__declspec(dllimport) void lua_pushnumber(lua_State* L, double n);
+__declspec(dllimport) void lua_setfield(lua_State* L, int idx, const char* k);
+__declspec(dllimport) void lua_settop(lua_State* L, int idx);
+__declspec(dllimport) int lua_toboolean(lua_State* L, int idx);
+__declspec(dllimport) std::ptrdiff_t lua_tointeger(lua_State* L, int idx);
+__declspec(dllimport) const char* lua_tolstring(lua_State* L, int idx, std::size_t* len);
+__declspec(dllimport) double lua_tonumber(lua_State* L, int idx);
+__declspec(dllimport) int lua_type(lua_State* L, int idx);
+}
+
+namespace {
+
+dcs_bridge::DcsBridgeRuntime g_runtime;
+
+void luaPop(lua_State* L, int n) noexcept {
+    lua_settop(L, -n - 1);
+}
+
+void readDoubleField(lua_State* L, int tbl_idx, const char* key, double& out) noexcept {
+    lua_getfield(L, tbl_idx, key);
+    if (lua_type(L, -1) == kLuaTNumber && lua_isnumber(L, -1)) {
+        out = lua_tonumber(L, -1);
+    }
+    luaPop(L, 1);
+}
+
+void readIntField(lua_State* L, int tbl_idx, const char* key, int& out) noexcept {
+    lua_getfield(L, tbl_idx, key);
+    if (lua_type(L, -1) == kLuaTNumber && lua_isnumber(L, -1)) {
+        out = static_cast<int>(lua_tointeger(L, -1));
+    }
+    luaPop(L, 1);
+}
+
+void readUintField(lua_State* L, int tbl_idx, const char* key, std::uint32_t& out) noexcept {
+    lua_getfield(L, tbl_idx, key);
+    if (lua_type(L, -1) == kLuaTNumber && lua_isnumber(L, -1)) {
+        const double v = lua_tonumber(L, -1);
+        if (std::isfinite(v) && v >= 0.0 &&
+            v <= static_cast<double>(std::numeric_limits<std::uint32_t>::max())) {
+            out = static_cast<std::uint32_t>(v);
+        }
+    }
+    luaPop(L, 1);
+}
+
+void readBoolField(lua_State* L, int tbl_idx, const char* key, bool& out) noexcept {
+    lua_getfield(L, tbl_idx, key);
+    if (lua_type(L, -1) == kLuaTBoolean) {
+        out = lua_toboolean(L, -1) != 0;
+    }
+    luaPop(L, 1);
+}
+
+void readStringField(lua_State* L, int tbl_idx, const char* key, std::string& out) {
+    lua_getfield(L, tbl_idx, key);
+    if (lua_type(L, -1) == kLuaTString && lua_isstring(L, -1)) {
+        std::size_t len = 0u;
+        const char* s = lua_tolstring(L, -1, &len);
+        if (s != nullptr) {
+            out.assign(s, len);
+        }
+    }
+    luaPop(L, 1);
+}
+
+void readMailFallbackMode(lua_State* L, int tbl_idx, dcs_bridge::MpMailFallbackMode& out) {
+    lua_getfield(L, tbl_idx, "mp_mail_fallback");
+    const int t = lua_type(L, -1);
+    if (t == kLuaTBoolean) {
+        out = (lua_toboolean(L, -1) != 0)
+                  ? dcs_bridge::MpMailFallbackMode::ForceOn
+                  : dcs_bridge::MpMailFallbackMode::ForceOff;
+    } else if (t == kLuaTString) {
+        std::size_t len = 0u;
+        const char* s = lua_tolstring(L, -1, &len);
+        const std::string_view sv(s ? s : "", len);
+        if (sv == "auto" || sv == "AUTO") {
+            out = dcs_bridge::MpMailFallbackMode::Auto;
+        } else if (sv == "on" || sv == "true" || sv == "force_on") {
+            out = dcs_bridge::MpMailFallbackMode::ForceOn;
+        } else if (sv == "off" || sv == "false" || sv == "force_off") {
+            out = dcs_bridge::MpMailFallbackMode::ForceOff;
+        }
+    }
+    luaPop(L, 1);
+}
+
+int l_on_mission_start(lua_State* L) {
+    const bool is_mp = (lua_gettop(L) >= 1 && lua_type(L, 1) == kLuaTBoolean &&
+                        lua_toboolean(L, 1) != 0);
+    g_runtime.onMissionStart(is_mp);
+    return 0;
+}
+
+int l_on_mission_stop(lua_State* /*L*/) {
+    g_runtime.onMissionStop();
+    return 0;
+}
+
+int l_sync_bacn_units(lua_State* L) {
+    if (lua_gettop(L) < 1 || lua_type(L, 1) != kLuaTTable) {
+        return 0;
+    }
+
+    std::vector<dcs_bridge::TaggedBacnUnit> units;
+    lua_pushnil(L);
+    while (lua_next(L, 1) != 0) {
+        if (lua_type(L, -1) == kLuaTTable) {
+            const int entry_idx = lua_gettop(L);
+            dcs_bridge::TaggedBacnUnit unit{};
+            readUintField(L, entry_idx, "id", unit.object_id);
+            readDoubleField(L, entry_idx, "x", unit.x);
+            readDoubleField(L, entry_idx, "y", unit.y);
+            readDoubleField(L, entry_idx, "z", unit.z);
+            readIntField(L, entry_idx, "coalition", unit.coalition);
+            if (unit.object_id != 0u &&
+                std::isfinite(unit.x) && std::isfinite(unit.y) && std::isfinite(unit.z)) {
+                units.push_back(unit);
+            }
+        }
+        luaPop(L, 1);  // Pop value, keep key for next lua_next call.
+    }
+
+    g_runtime.syncBacnUnits(units);
+    return 0;
+}
+
+int l_notify_mission_hook_unavailable(lua_State* /*L*/) {
+    g_runtime.runOneTimeSpFallbackScan();
+    return 0;
+}
+
+int l_step(lua_State* /*L*/) {
+    g_runtime.step();
+    return 0;
+}
+
+int l_configure(lua_State* L) {
+    if (lua_gettop(L) < 1 || lua_type(L, 1) != kLuaTTable) {
+        return 0;
+    }
+    dcs_bridge::BridgeConfig cfg = g_runtime.config();
+    readStringField(L, 1, "tag_token", cfg.tag_token);
+    readDoubleField(L, 1, "step_interval_sec", cfg.step_interval_sec);
+    readDoubleField(L, 1, "track_expiry_sec", cfg.track_expiry_sec);
+    readDoubleField(L, 1, "mini_spi_expiry_sec", cfg.mini_spi_expiry_sec);
+    readDoubleField(L, 1, "heartbeat_cadence_sec", cfg.heartbeat_cadence_sec);
+    readDoubleField(L, 1, "ppli_cadence_sec", cfg.ppli_cadence_sec);
+    readDoubleField(L, 1, "air_contact_cadence_sec", cfg.air_contact_cadence_sec);
+    readDoubleField(L, 1, "mini_spi_cadence_sec", cfg.mini_spi_cadence_sec);
+    readDoubleField(L, 1, "status_cadence_sec", cfg.status_cadence_sec);
+    readDoubleField(L, 1, "hostile_ground_cadence_sec", cfg.hostile_ground_cadence_sec);
+    readDoubleField(L, 1, "friendly_ground_cadence_sec", cfg.friendly_ground_cadence_sec);
+    readIntField(L, 1, "max_friendly_ground_groups", cfg.max_friendly_ground_groups);
+    readIntField(L, 1, "max_air_tracks", cfg.max_air_tracks);
+    readIntField(L, 1, "max_tx_msgs_per_sec", cfg.max_tx_msgs_per_sec);
+    readIntField(L, 1, "max_tx_burst_per_tick", cfg.max_tx_burst_per_tick);
+    readBoolField(L, 1, "allow_human_relay", cfg.allow_human_relay);
+    readBoolField(L, 1, "allow_unsafe_mp_fallback", cfg.allow_unsafe_mp_fallback);
+    readMailFallbackMode(L, 1, cfg.mp_mail_fallback);
+    readBoolField(L, 1, "mp_mail_los_check", cfg.mp_mail_los_check);
+    readBoolField(L, 1, "log_j91_diagnostics", cfg.log_j91_diagnostics);
+    readIntField(L, 1, "lock_field_index", cfg.lock_field_index);
+    readUintField(L, 1, "lock_field_mask", cfg.lock_field_mask);
+    g_runtime.configure(cfg);
+    return 0;
+}
+
+void setStatField(lua_State* L, const char* key, std::uint64_t val) {
+    lua_pushnumber(L, static_cast<double>(val));
+    lua_setfield(L, -2, key);
+}
+
+int l_get_stats(lua_State* L) {
+    const dcs_bridge::BridgeStats& s = g_runtime.stats();
+    lua_createtable(L, 0, 14);
+    setStatField(L, "active_nodes", s.active_nodes);
+    setStatField(L, "rx_l16", s.rx_l16);
+    setStatField(L, "rx_sadl", s.rx_sadl);
+    setStatField(L, "tx_l16", s.tx_l16);
+    setStatField(L, "tx_sadl", s.tx_sadl);
+    setStatField(L, "dropped_coalition", s.dropped_coalition);
+    setStatField(L, "dropped_neutral", s.dropped_neutral);
+    setStatField(L, "dropped_echo", s.dropped_echo);
+    setStatField(L, "dropped_malformed_j91", s.dropped_malformed_j91);
+    setStatField(L, "dropped_friendly_track", s.dropped_friendly_track);
+    setStatField(L, "dropped_group_cap", s.dropped_group_cap);
+    setStatField(L, "dropped_air_track_cap", s.dropped_air_track_cap);
+    setStatField(L, "dropped_tx_budget", s.dropped_tx_budget);
+    setStatField(L, "dropped_dead_unit", s.dropped_dead_unit);
+    return 1;
+}
+
+void registerFn(lua_State* L, const char* name, lua_CFunction fn) {
+    lua_pushcclosure(L, fn, 0);
+    lua_setfield(L, -2, name);
+}
+
+}  // namespace
+
+extern "C" __declspec(dllexport) int luaopen_DatalinkBridge(lua_State* L) {
+    dcs::pinCurrentModule(reinterpret_cast<const void*>(&luaopen_DatalinkBridge));
+    lua_createtable(L, 0, 7);
+    registerFn(L, "on_mission_start", &l_on_mission_start);
+    registerFn(L, "on_mission_stop", &l_on_mission_stop);
+    registerFn(L, "sync_bacn_units", &l_sync_bacn_units);
+    registerFn(L, "notify_mission_hook_unavailable", &l_notify_mission_hook_unavailable);
+    registerFn(L, "step", &l_step);
+    registerFn(L, "configure", &l_configure);
+    registerFn(L, "get_stats", &l_get_stats);
+    return 1;
+}
