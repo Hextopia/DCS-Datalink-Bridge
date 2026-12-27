@@ -16,6 +16,7 @@ constexpr std::size_t kMaxCallsignLen = 8u;
 constexpr std::size_t kJ23ColumnCount = 13u;
 constexpr std::size_t kJ60ColumnCount = 23u;
 constexpr std::size_t kTrackTnDigits = 5u;
+constexpr std::uint32_t kMaxOctal5 = 077777u;
 
 constexpr int kAirSpecificMg29 = 73;
 constexpr int kAirSpecificJf17 = 2200;
@@ -47,18 +48,6 @@ bool splitExactColumns(std::string_view csv, std::array<std::string_view, N>& ou
                 return false;
             }
             out_cols[i] = csv.substr(pos);
-        }
-    }
-    return true;
-}
-
-bool isExactAsciiDigits(std::string_view token, std::size_t expected_len) noexcept {
-    if (token.size() != expected_len) {
-        return false;
-    }
-    for (char ch : token) {
-        if (ch < '0' || ch > '9') {
-            return false;
         }
     }
     return true;
@@ -177,14 +166,19 @@ int mapAirSpecificTypeToSadlPlatform(int air_specific_type) noexcept {
 }
 
 std::string formatTadilJ23(const AirTrack& trk, std::uint32_t track_tn5, int air_specific_type) {
+    if (track_tn5 == 0u || track_tn5 > kMaxOctal5) {
+        return {};
+    }
+
+    const std::string tn5_octal = formatOctal5(track_tn5);
     const double alt_ft = normalizeSignedZero(trk.alt_ft, 1.0);
     const double lat_deg = normalizeSignedZero(trk.lat_deg, 1e6);
     const double lon_deg = normalizeSignedZero(trk.lon_deg, 1e6);
     const double course_deg = normalizeSignedZero(trk.course_deg, 10.0);
     const double speed_kt = normalizeSignedZero(trk.speed_kt, 10.0);
 
-    return formatCsv("TADIL J,23,%05u,%.0f,%d,%.6f,%.6f,%.1f,%.1f,1,7,%d,%u",
-                     track_tn5,
+    return formatCsv("TADIL J,23,%s,%.0f,%d,%.6f,%.6f,%.1f,%.1f,1,7,%d,%u",
+                     tn5_octal.c_str(),
                      alt_ft,
                      trk.identity,
                      lat_deg,
@@ -203,7 +197,7 @@ std::optional<AirTrack> parseTadilJ23(std::string_view csv) {
     if (cols[0] != "TADIL J" || cols[1] != "23") {
         return std::nullopt;
     }
-    if (!isExactAsciiDigits(cols[2], kTrackTnDigits)) {
+    if (!parseOctal(cols[2], kTrackTnDigits).has_value()) {
         return std::nullopt;
     }
 
@@ -228,6 +222,10 @@ std::optional<AirTrack> parseTadilJ23(std::string_view csv) {
 }
 
 std::string formatTadilJ60(const PlatformStatus& status) {
+    if (!parseOctal(status.stn_octal5, kTrackTnDigits).has_value()) {
+        return {};
+    }
+
     return formatCsv("TADIL J,60,%s,0,%d,%d,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0",
                      status.stn_octal5.c_str(),
                      status.fuel,
