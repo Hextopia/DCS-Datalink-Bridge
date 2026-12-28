@@ -40,6 +40,7 @@ public:
     std::string encodeL16AirTrack(const AirTrack& trk, std::uint32_t track_tn5,
                                   int air_specific_type) override;
     std::string encodeL16PlatformStatus(const PlatformStatus& status) override;
+    std::string encodeL16TargetSorting(const TargetSorting& sorting) override;
 
 private:
     struct SadlFieldMap {
@@ -68,6 +69,7 @@ private:
     bool self_test_passed_ = false;
     bool logged_first_j16_ = false;
     bool logged_first_j23_ = false;
+    bool logged_first_j54_ = false;
     bool logged_first_j60_ = false;
     bool logged_first_j91_ = false;
     bool logged_first_sadl_j2_2_ = false;

@@ -125,7 +125,7 @@ constexpr double kSentinelLon = -115.5678;
 constexpr double kSentinelAltFt = 12345.0;
 constexpr double kSentinelCourseDeg = 271.5;
 constexpr double kSentinelSpeedKt = 321.0;
-constexpr const char* kSentinelSrcTn = "7701";
+constexpr const char* kSentinelSrcTn = "7741";
 constexpr const char* kSentinelTrkTn = "0123";
 constexpr const char* kSentinelCallsign = "TST1";
 constexpr int kSentinelTrackPlat = 2;
@@ -436,6 +436,7 @@ void DcsCodecAdapter::ensureScratchFresh() noexcept {
         self_test_passed_ = false;
         logged_first_j16_ = false;
         logged_first_j23_ = false;
+        logged_first_j54_ = false;
         logged_first_j60_ = false;
         logged_first_j91_ = false;
         logged_first_sadl_j2_2_ = false;
@@ -474,6 +475,7 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
     self_test_passed_ = false;
     logged_first_j16_ = false;
     logged_first_j23_ = false;
+    logged_first_j54_ = false;
     logged_first_j60_ = false;
     logged_first_j91_ = false;
     logged_first_sadl_j2_2_ = false;
@@ -789,6 +791,86 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         all_ok = all_ok && j23_ok;
     }
 
+    // 7. TADIL J,54 (DataTargetSorting = Link-16 J12.6) dynamic unpack verification.
+    // Resolved via GetProcAddress because wRadio.def does not list TargetSorting.
+    {
+        struct alignas(8) VerifiedDataTargetSorting {
+            std::uint64_t sender_track_number;  // +0x00
+            std::uint32_t sender_object_id;     // +0x08
+            std::uint32_t pad0;                 // +0x0C
+            std::uint64_t target_track_number;  // +0x10
+            std::uint32_t target_object_id;     // +0x18
+            std::int32_t environment;           // +0x1C
+            bool active;                        // +0x20
+            std::uint8_t pad1[7];               // +0x21
+            double latitude_deg;                // +0x28
+            double longitude_deg;               // +0x30
+            double altitude_ft;                 // +0x38
+            double course_deg;                  // +0x40
+            double speed_knots;                 // +0x48
+            std::int32_t identity;              // +0x50
+            std::int32_t specific_type;         // +0x54
+        };
+        static_assert(sizeof(VerifiedDataTargetSorting) == 0x58,
+                      "DataTargetSorting must be 0x58 bytes");
+
+        using UnpackTargetSortingFn = int (*)(VerifiedDataTargetSorting&);
+        auto unpack_fn = reinterpret_cast<UnpackTargetSortingFn>(GetProcAddress(
+            cached_wradio_,
+            "?unpackTargetSorting@msgPacker@TADIL_J@@SAHAEAUDataTargetSorting@2@@Z"));
+
+        TargetSorting in{};
+        in.active = true;
+        in.environment = 3;
+        in.lat_deg = kSentinelLat;
+        in.lon_deg = kSentinelLon;
+        in.alt_ft = kSentinelAltFt;
+        in.course_deg = 0.0;
+        in.speed_kt = 0.0;
+        in.identity = kIdentHostile;
+        in.specific_type = 0;
+        in.target_tn_octal5 = "70001";
+        in.sender_stn_octal5 = "40101";
+        in.sender_object_id = kSentinelObjectId;
+        in.target_object_id = 0u;
+
+        const std::string csv = formatTadilJ54(in);
+        assignEdString(scratch_in_, csv);
+        const bool parsed = !csv.empty() && TADIL_J::msgParser::parse(scratch_in_);
+        const int msg_kind =
+            parsed ? TADIL_J::msgParser::getInt(static_cast<TADIL_J::DataElement>(1)) : -1;
+        VerifiedDataTargetSorting out{};
+        const int unpack_rc =
+            (parsed && msg_kind == 54 && unpack_fn != nullptr) ? unpack_fn(out) : -1;
+        const std::uint64_t expected_sender_tn19 =
+            static_cast<std::uint64_t>(octal15ToL16Tn19(040101u));
+        const std::uint64_t expected_target_tn19 =
+            static_cast<std::uint64_t>(octal15ToL16Tn19(070001u));
+        const bool j54_ok =
+            parsed && msg_kind == 54 && unpack_fn != nullptr && unpack_rc > 0 &&
+            out.active && out.environment == 3 &&
+            nearValue(out.latitude_deg, kSentinelLat, kGeoToleranceDeg) &&
+            nearValue(out.longitude_deg, kSentinelLon, kGeoToleranceDeg) &&
+            nearValue(out.altitude_ft, kSentinelAltFt, kAltToleranceFt) &&
+            out.identity == kIdentHostile &&
+            out.sender_track_number == expected_sender_tn19 &&
+            out.sender_object_id == kSentinelObjectId &&
+            out.target_track_number == expected_target_tn19 &&
+            out.target_object_id == 0u;
+        std::ostringstream sub;
+        sub << "L16.J54Probe(hasFn=" << (unpack_fn != nullptr)
+            << ",kind=" << msg_kind << ",unpackRc=" << unpack_rc
+            << ",ok=" << j54_ok
+            << ",active=" << out.active << ",env=" << out.environment
+            << ",sTn=" << out.sender_track_number
+            << ",tTn=" << out.target_track_number
+            << ",sObj=" << out.sender_object_id
+            << ",tObj=" << out.target_object_id
+            << ",csv=\"" << csv << "\")";
+        emitSubTest(sub.str());
+        all_ok = all_ok && j54_ok;
+    }
+
     self_test_passed_ = all_ok;
     out_report = (all_ok ? "CodecSelfTest PASS: " : "CodecSelfTest FAIL - bridging disabled: ") +
                  report.str();
@@ -815,6 +897,21 @@ DecodedLink16 DcsCodecAdapter::decodeLink16(std::string_view csv, std::uint32_t 
                     << " col12=" << parsed->air_specific_type
                     << " col13=" << parsed->object_id
                     << " csv=" << csv;
+                emitLog(oss.str());
+            }
+        }
+        return out;
+    }
+
+    if (csv.starts_with("TADIL J,54,")) {
+        const auto parsed = parseTadilJ54(csv);
+        if (parsed.has_value()) {
+            out.kind = DecodedLink16::Kind::TargetSorting;
+            out.sorting = *parsed;
+            if (!logged_first_j54_) {
+                logged_first_j54_ = true;
+                std::ostringstream oss;
+                oss << "First live TADIL J,54 sender=" << sender_id << " csv=" << csv;
                 emitLog(oss.str());
             }
         }
@@ -1067,29 +1164,52 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
     }
 
     if (tag == "J12.6" && j12_6_map_.valid) {
-        const std::string_view src = getCol(cols, j12_6_map_.src_tn);
-        double lat = 0.0;
-        double lon = 0.0;
-        double alt = 0.0;
-        if (!isValidSadlId(src) ||
-            !parseDoubleCol(cols, j12_6_map_.lat, lat) ||
-            !parseDoubleCol(cols, j12_6_map_.lon, lon) ||
-            !parseDoubleCol(cols, j12_6_map_.alt, alt)) {
-            return out;
-        }
-        out.kind = DecodedSadl::Kind::HostileGroundOrSpi;
-        out.ground_marker.source_tn_octal4 = std::string(src);
-        out.ground_marker.is_hostile_target = true;
-        out.ground_marker.platform = kPlatUnknown;
-        out.ground_marker.lat_deg = lat;
-        out.ground_marker.lon_deg = lon;
-        out.ground_marker.alt_ft = alt;
         if (!logged_first_sadl_j12_6_) {
             logged_first_sadl_j12_6_ = true;
             std::ostringstream oss;
             oss << "First live J12.6 sender=" << sender_id << " csv=" << csv;
             emitLog(oss.str());
         }
+        const std::string_view src = getCol(cols, j12_6_map_.src_tn);
+        if (!isValidSadlId(src)) {
+            return out;
+        }
+        if (getCol(cols, 2) == "0") {
+            out.kind = DecodedSadl::Kind::HostileGroundOrSpi;
+            out.ground_marker.source_tn_octal4 = std::string(src);
+            out.ground_marker.is_hostile_target = true;
+            out.ground_marker.is_spi = true;
+            out.ground_marker.spi_cleared = true;
+            return out;
+        }
+        double lat = 0.0;
+        double lon = 0.0;
+        if (!parseDoubleCol(cols, j12_6_map_.lat, lat) ||
+            !parseDoubleCol(cols, j12_6_map_.lon, lon)) {
+            return out;
+        }
+        double alt = 0.0;
+        if (!parseDoubleCol(cols, j12_6_map_.alt, alt)) {
+            bool got_alt = false;
+            const int alt_end = j12_6_map_.alt + 1;
+            for (int c = j12_6_map_.lon + 1; c <= alt_end; ++c) {
+                if (c != j12_6_map_.alt && parseDoubleCol(cols, c, alt)) {
+                    got_alt = true;
+                    break;
+                }
+            }
+            if (!got_alt) {
+                alt = 0.0;
+            }
+        }
+        out.kind = DecodedSadl::Kind::HostileGroundOrSpi;
+        out.ground_marker.source_tn_octal4 = std::string(src);
+        out.ground_marker.is_hostile_target = true;
+        out.ground_marker.is_spi = true;
+        out.ground_marker.platform = kPlatUnknown;
+        out.ground_marker.lat_deg = lat;
+        out.ground_marker.lon_deg = lon;
+        out.ground_marker.alt_ft = alt;
         return out;
     }
 
@@ -1104,9 +1224,11 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
         double alt = 0.0;
         if (!isValidSadlId(src) ||
             !parseDoubleCol(cols, map.lat, lat) ||
-            !parseDoubleCol(cols, map.lon, lon) ||
-            !parseDoubleCol(cols, map.alt, alt)) {
+            !parseDoubleCol(cols, map.lon, lon)) {
             return out;
+        }
+        if (!parseDoubleCol(cols, map.alt, alt)) {
+            alt = 0.0;
         }
         std::string trk_tn;
         if (map.track_tn > 0) {
@@ -1123,6 +1245,7 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
         out.ground_marker.source_tn_octal4 = std::string(src);
         out.ground_marker.track_tn_octal4 = std::move(trk_tn);
         out.ground_marker.is_hostile_target = true;
+        out.ground_marker.is_spi = false;
         out.ground_marker.platform = plat;
         out.ground_marker.lat_deg = lat;
         out.ground_marker.lon_deg = lon;
@@ -1232,6 +1355,10 @@ std::string DcsCodecAdapter::encodeL16AirTrack(const AirTrack& trk, std::uint32_
 
 std::string DcsCodecAdapter::encodeL16PlatformStatus(const PlatformStatus& status) {
     return formatTadilJ60(status);
+}
+
+std::string DcsCodecAdapter::encodeL16TargetSorting(const TargetSorting& sorting) {
+    return formatTadilJ54(sorting);
 }
 
 }  // namespace dcs_bridge

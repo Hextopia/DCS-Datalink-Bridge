@@ -203,6 +203,8 @@ int l_sync_mission_entities(lua_State* L) {
                 readUint64Field(L, entry_idx, "group_id", info.group_key);
                 readBoolField(L, entry_idx, "is_air", info.is_air);
                 readBoolField(L, entry_idx, "is_awacs", info.is_awacs);
+                readBoolField(L, entry_idx, "is_player", info.is_player);
+                readBoolField(L, entry_idx, "has_link16", info.has_link16);
                 if (info.object_id != 0u) {
                     if (info.group_key == 0u) {
                         info.group_key = static_cast<std::uint64_t>(info.object_id);

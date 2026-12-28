@@ -14,6 +14,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace dcs_bridge {
 
@@ -64,8 +65,10 @@ public:
 private:
     struct L16PpliEntry {
         AirPpli ppli;
+        double first_seen_sec = 0.0;
         double last_seen_sec = 0.0;
         std::optional<double> last_tx_sec;
+        bool hold_for_dual_stack_check = false;
     };
 
     struct L16AirTrackEntry {
@@ -92,8 +95,12 @@ private:
         AirTrack track;
         std::uint32_t track_tn5 = 0;
         std::uint32_t lead_sender_id = 0;
+        std::string source_sadl_tn;
+        std::uint32_t source_sadl_tn4 = 0;
+        bool is_spi = false;
         double last_seen_sec = 0.0;
         std::optional<double> last_tx_sec;
+        std::optional<double> last_sorting_tx_sec;
     };
 
     struct PlatformTypeEntry {
@@ -113,6 +120,9 @@ private:
         std::unordered_map<std::uint32_t, std::uint32_t> fallback_sender_sadl_tns;
         std::unordered_map<std::uint32_t, std::uint32_t> fallback_track_sadl_tns;
         std::unordered_map<std::string, std::uint32_t> non_octal_sadl_tns;
+        std::unordered_map<std::uint32_t, double> native_sadl_air_objects;
+        std::unordered_map<std::uint32_t, double> native_l16_air_objects;
+        std::unordered_map<std::string, std::uint32_t> sadl_tn_to_sender_id;
         std::uint32_t next_fallback_sadl_tn = 06777u;
         std::uint32_t next_non_octal_sadl_tn = 03001u;
     };
@@ -121,6 +131,7 @@ private:
         NodeDescriptor desc;
         bool is_awacs = false;
         std::optional<double> last_heartbeat_tx_sec;
+        std::optional<double> last_l16_heartbeat_tx_sec;
         double tokens = 0.0;
         std::optional<double> last_token_refill_sec;
 
@@ -134,6 +145,7 @@ private:
         std::unordered_map<std::uint32_t, PlatformTypeEntry> platform_specific_types;
         std::unordered_map<std::uint32_t, std::uint32_t> sender_id_to_l16_stn;
         std::unordered_map<std::uint32_t, AwacsDonorEntry> awacs_donors;
+        std::vector<TargetSorting> pending_target_sorting_clears;
 
         void clearDynamicState(double initial_tokens) noexcept;
     };
@@ -144,6 +156,12 @@ private:
     std::optional<std::uint32_t> allocFallbackSadlTn(
         CoalitionState& coal, std::unordered_map<std::uint32_t, std::uint32_t>& map,
         std::uint32_t decimal_id);
+    std::optional<std::uint32_t> resolveOrAllocSadlTn4(CoalitionState& coal,
+                                                       std::string_view raw_tn,
+                                                       bool& out_is_echo);
+    const SadlPpliEntry* findA10PpliForMarker(const NodeState& node,
+                                              std::uint32_t source_sadl_tn4,
+                                              std::uint32_t sender_id) const noexcept;
     void expireNodeState(NodeState& node, double now_sec);
     void recordAwacsDonor(NodeState& node, std::uint32_t sender_id, std::uint32_t stn5,
                           double now_sec);
@@ -160,12 +178,14 @@ private:
     void handleLink16Status(NodeState& node, CoalitionState& coal, std::uint32_t sender_id,
                             const EntityInfo& sender_info, const PlatformStatus& status,
                             double now_sec);
+    void handleLink16TargetSorting(NodeState& node, CoalitionState& coal, std::uint32_t sender_id,
+                                   const TargetSorting& sorting, double now_sec);
     void handleLink16AirTrack(NodeState& node, CoalitionState& coal, std::uint32_t sender_id,
                               const EntityInfo& sender_info, AirTrack track, std::string_view csv,
                               double now_sec);
 
     void handleSadlAirPpli(NodeState& node, CoalitionState& coal, std::uint32_t sender_id,
-                           const AirPpli& ppli, double now_sec);
+                           const EntityInfo& sender_info, const AirPpli& ppli, double now_sec);
     void handleSadlGroundMarker(NodeState& node, CoalitionState& coal, std::uint32_t sender_id,
                                 const EntityInfo& sender_info, const GroundMarker& marker,
                                 bool is_hostile, double now_sec);

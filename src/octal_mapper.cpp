@@ -6,8 +6,8 @@ namespace dcs_bridge {
 namespace {
 
 constexpr std::size_t kMaxBridgeSlots = 31u;
-constexpr std::uint32_t kBridgeOwnshipSadlTnMin = 07701u;
-constexpr std::uint32_t kBridgeOwnshipSadlTnMax = 07737u;
+constexpr std::uint32_t kBridgeOwnshipSadlTnMin = 07741u;
+constexpr std::uint32_t kBridgeOwnshipSadlTnMax = 07777u;
 constexpr std::uint32_t kBridgeOwnshipL16StnMin = 077701u;
 constexpr std::uint32_t kBridgeOwnshipL16StnMax = 077737u;
 
@@ -130,6 +130,7 @@ std::optional<std::uint32_t> bridgeOwnshipL16Stn(std::size_t slot) noexcept {
 
 void CoalitionEchoRegistry::clear() noexcept {
     native_sadl_tns_.clear();
+    native_sadl_flight_groups_.clear();
     bridged_sadl_tns_.clear();
     bridged_l16_stns_.clear();
     bridged_l16_track_tns_.clear();
@@ -143,6 +144,17 @@ void CoalitionEchoRegistry::recordNativeSadlTn(std::uint32_t tn4) {
     if (tn4 != 0u) {
         native_sadl_tns_.insert(tn4);
     }
+}
+
+void CoalitionEchoRegistry::recordNativeSadlFlightGroup(std::uint32_t tn4) {
+    const std::uint32_t grp = tn4 & 077u;
+    if (grp != 0u) {
+        native_sadl_flight_groups_.insert(grp);
+    }
+}
+
+bool CoalitionEchoRegistry::isNativeSadlFlightGroup(std::uint32_t tn4) const noexcept {
+    return native_sadl_flight_groups_.contains(tn4 & 077u);
 }
 
 void CoalitionEchoRegistry::recordBridgedSadlTn(std::uint32_t tn4) {
@@ -193,7 +205,10 @@ std::optional<std::uint32_t> CoalitionEchoRegistry::mapL16ToSadlTn(
     }
 
     const std::uint32_t lower4 = l16_id & 07777u;
+    const bool group_ok_for_preserved =
+        is_air_track || ((lower4 & 077u) != 0u && !isNativeSadlFlightGroup(lower4));
     if (lower4 >= kPreservedSadlTnMin && lower4 <= kPreservedSadlTnMax &&
+        group_ok_for_preserved &&
         !native_sadl_tns_.contains(lower4) &&
         !bridged_sadl_tns_.contains(lower4)) {
         bridged_sadl_tns_.insert(lower4);
@@ -201,25 +216,53 @@ std::optional<std::uint32_t> CoalitionEchoRegistry::mapL16ToSadlTn(
         return lower4;
     }
 
-    std::uint32_t candidate = next_overflow_sadl_tn_;
-    if (candidate < kOverflowSadlTnMin || candidate > kOverflowSadlTnMax) {
-        candidate = kOverflowSadlTnMin;
-    }
-    for (std::uint32_t i = 0; i < kOverflowSadlPoolSize; ++i) {
-        const std::uint32_t next = (candidate == kOverflowSadlTnMax)
-                                       ? kOverflowSadlTnMin
-                                       : (candidate + 1u);
-        if (!native_sadl_tns_.contains(candidate) &&
-            !bridged_sadl_tns_.contains(candidate)) {
-            next_overflow_sadl_tn_ = next;
-            bridged_sadl_tns_.insert(candidate);
-            l16_to_sadl_.emplace(cache_key, candidate);
-            return candidate;
+    auto tryAllocOverflow = [&](bool prefer_donor_group) -> std::optional<std::uint32_t> {
+        std::uint32_t candidate = next_overflow_sadl_tn_;
+        if (candidate < kOverflowSadlTnMin || candidate > kOverflowSadlTnMax) {
+            candidate = kOverflowSadlTnMin;
         }
-        candidate = next;
-    }
+        for (std::uint32_t i = 0; i < kOverflowSadlPoolSize; ++i) {
+            const std::uint32_t next = (candidate == kOverflowSadlTnMax)
+                                           ? kOverflowSadlTnMin
+                                           : (candidate + 1u);
+            const std::uint32_t grp = candidate & 077u;
+            const bool grp_ok =
+                is_air_track ||
+                (grp != 0u && !isNativeSadlFlightGroup(candidate) &&
+                 (!prefer_donor_group || (grp >= 041u && grp <= 076u)));
+            if (grp_ok &&
+                !native_sadl_tns_.contains(candidate) &&
+                !bridged_sadl_tns_.contains(candidate)) {
+                next_overflow_sadl_tn_ = next;
+                bridged_sadl_tns_.insert(candidate);
+                l16_to_sadl_.emplace(cache_key, candidate);
+                return candidate;
+            }
+            candidate = next;
+        }
+        return std::nullopt;
+    };
 
-    return std::nullopt;
+    if (is_air_track) {
+        return tryAllocOverflow(false);
+    }
+    if (const auto donor_tn = tryAllocOverflow(true); donor_tn.has_value()) {
+        return donor_tn;
+    }
+    return tryAllocOverflow(false);
+}
+
+std::optional<std::uint32_t> CoalitionEchoRegistry::remapSadlPpliOnGroupCollision(
+    std::uint32_t l16_id) {
+    const std::uint64_t cache_key = makeL16MapKey(l16_id, false);
+    if (const auto it = l16_to_sadl_.find(cache_key); it != l16_to_sadl_.end()) {
+        if (!isNativeSadlFlightGroup(it->second)) {
+            return it->second;
+        }
+        // Leave old TN in bridged_sadl_tns_ so late echoes on the old TN are still dropped.
+        l16_to_sadl_.erase(it);
+    }
+    return mapL16ToSadlTn(l16_id, false);
 }
 
 std::optional<std::uint32_t> CoalitionEchoRegistry::mapSadlToL16Stn(std::uint32_t sadl_tn4) {

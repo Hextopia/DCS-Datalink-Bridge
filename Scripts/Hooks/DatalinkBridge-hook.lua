@@ -140,6 +140,7 @@ local function build_install_script(tag_token)
         "  if TAG == '' then TAG = 'BACN' end",
         "  local state = { units = {}, dirty = true, entities = {}, entities_dirty = true, handler = nil }",
         "  local AWACS_TYPES = { ['E-3A'] = true, ['E-2C'] = true, ['A-50'] = true, ['KJ-2000'] = true }",
+        "  local L16_TYPES = { ['E-3A'] = true, ['E-2C'] = true, ['E-2D'] = true, ['F-16C_50'] = true, ['FA-18C_hornet'] = true }",
         "  local function matches_tag(name)",
         "    if type(name) ~= 'string' then return false end",
         "    return string.find(string.upper(name), TAG, 1, true) ~= nil",
@@ -232,13 +233,28 @@ local function build_install_script(tag_token)
         "      local ok_attr, has_awacs = pcall(function() return u:hasAttribute('AWACS') end)",
         "      if ok_attr and has_awacs == true then is_awacs = true end",
         "    end",
-        "    if not is_awacs and u.getTypeName then",
-        "      local ok_tn, tname = pcall(function() return u:getTypeName() end)",
-        "      if ok_tn and type(tname) == 'string' and AWACS_TYPES[tname] == true then",
-        "        is_awacs = true",
-        "      end",
+        "    local tname = nil",
+        "    if u.getTypeName then",
+        "      local ok_tn, tn = pcall(function() return u:getTypeName() end)",
+        "      if ok_tn and type(tn) == 'string' then tname = tn end",
         "    end",
-        "    return oid, coal, grp_id, is_air, is_awacs",
+        "    if not is_awacs and tname and AWACS_TYPES[tname] == true then",
+        "      is_awacs = true",
+        "    end",
+        "    local is_player = false",
+        "    if u.getPlayerName then",
+        "      local ok_plr, plr = pcall(function() return u:getPlayerName() end)",
+        "      if ok_plr and type(plr) == 'string' and plr ~= '' then is_player = true end",
+        "    end",
+        "    local has_link16 = false",
+        "    if u.hasAttribute then",
+        "      local ok_l16, l16 = pcall(function() return u:hasAttribute('Link16') end)",
+        "      if ok_l16 and l16 == true then has_link16 = true end",
+        "    end",
+        "    if not has_link16 and tname and L16_TYPES[tname] == true then",
+        "      has_link16 = true",
+        "    end",
+        "    return oid, coal, grp_id, is_air, is_awacs, is_player, has_link16",
         "  end",
         "  local function scan_coalition_once(coal)",
         "    if not coalition or type(coalition.getGroups) ~= 'function' then return end",
@@ -251,9 +267,9 @@ local function build_install_script(tag_token)
         "        if ok_units and type(units) == 'table' then",
         "          for j = 1, #units do",
         "            local u_obj = units[j]",
-        "            local e_oid, e_coal, e_gid, e_air, e_awacs = inspect_entity(u_obj)",
+        "            local e_oid, e_coal, e_gid, e_air, e_awacs, e_plr, e_l16 = inspect_entity(u_obj)",
         "            if e_oid then",
-        "              state.entities[e_oid] = { unit = u_obj, coalition = e_coal, group_id = e_gid, is_air = e_air, is_awacs = e_awacs }",
+        "              state.entities[e_oid] = { unit = u_obj, coalition = e_coal, group_id = e_gid, is_air = e_air, is_awacs = e_awacs, is_player = e_plr, has_link16 = e_l16 }",
         "            end",
         "            local oid, u, unit_coal = inspect_unit(u_obj)",
         "            if oid then",
@@ -276,9 +292,9 @@ local function build_install_script(tag_token)
         "    if eid == nil then return end",
         "    local init = event.initiator",
         "    if ev_birth ~= nil and eid == ev_birth then",
-        "      local e_oid, e_coal, e_gid, e_air, e_awacs = inspect_entity(init)",
+        "      local e_oid, e_coal, e_gid, e_air, e_awacs, e_plr, e_l16 = inspect_entity(init)",
         "      if e_oid then",
-        "        state.entities[e_oid] = { unit = init, coalition = e_coal, group_id = e_gid, is_air = e_air, is_awacs = e_awacs }",
+        "        state.entities[e_oid] = { unit = init, coalition = e_coal, group_id = e_gid, is_air = e_air, is_awacs = e_awacs, is_player = e_plr, has_link16 = e_l16 }",
         "        state.entities_dirty = true",
         "      end",
         "      local oid, u, unit_coal = inspect_unit(init)",
@@ -293,9 +309,9 @@ local function build_install_script(tag_token)
         "        end",
         "      end",
         "    elseif ev_enter ~= nil and eid == ev_enter then",
-        "      local e_oid, e_coal, e_gid, e_air, e_awacs = inspect_entity(init)",
+        "      local e_oid, e_coal, e_gid, e_air, e_awacs, e_plr, e_l16 = inspect_entity(init)",
         "      if e_oid then",
-        "        state.entities[e_oid] = { unit = init, coalition = e_coal, group_id = e_gid, is_air = e_air, is_awacs = e_awacs }",
+        "        state.entities[e_oid] = { unit = init, coalition = e_coal, group_id = e_gid, is_air = e_air, is_awacs = e_awacs, is_player = e_plr, has_link16 = e_l16 }",
         "        state.entities_dirty = true",
         "      end",
         "      local raw_oid = get_object_id(init)",
@@ -394,7 +410,13 @@ local POLL_ENTITIES_SCRIPT = table.concat({
     "        local gid = entry.group_id or oid",
     "        local is_air = entry.is_air and 1 or 0",
     "        local is_awacs = entry.is_awacs and 1 or 0",
-    "        out[#out + 1] = string.format('%.0f,%d,%.0f,%d,%d', oid, coal, gid, is_air, is_awacs)",
+    "        local is_player = entry.is_player and 1 or 0",
+    "        if u.getPlayerName then",
+    "          local ok_plr, plr = pcall(function() return u:getPlayerName() end)",
+    "          if ok_plr then is_player = (type(plr) == 'string' and plr ~= '') and 1 or 0 end",
+    "        end",
+    "        local has_link16 = entry.has_link16 and 1 or 0",
+    "        out[#out + 1] = string.format('%.0f,%d,%.0f,%d,%d,%d,%d', oid, coal, gid, is_air, is_awacs, is_player, has_link16)",
     "        keep = true",
     "      end",
     "    end",
@@ -432,16 +454,26 @@ local function parse_entities_csv(payload)
     end
 
     for entry in string.gmatch(payload, "[^;]+") do
-        local id_s, coal_s, gid_s, air_s, awacs_s = string.match(
+        local id_s, coal_s, gid_s, air_s, awacs_s, plr_s, l16_s = string.match(
             entry,
-            "^(%d+),(%d+),(%d+),(%d+),(%d+)$"
+            "^(%d+),(%d+),(%d+),(%d+),(%d+),(%d+),(%d+)$"
         )
+        if not id_s then
+            id_s, coal_s, gid_s, air_s, awacs_s = string.match(
+                entry,
+                "^(%d+),(%d+),(%d+),(%d+),(%d+)$"
+            )
+            plr_s = "0"
+            l16_s = "0"
+        end
         if id_s and coal_s and gid_s and air_s and awacs_s then
             local id = tonumber(id_s)
             local coal = tonumber(coal_s)
             local gid = tonumber(gid_s)
             local is_air = (tonumber(air_s) == 1)
             local is_awacs = (tonumber(awacs_s) == 1)
+            local is_player = (tonumber(plr_s) == 1)
+            local has_link16 = (tonumber(l16_s) == 1)
             if id and id > 0 and (coal == 1 or coal == 2) then
                 entities[#entities + 1] = {
                     id = id,
@@ -449,6 +481,8 @@ local function parse_entities_csv(payload)
                     group_id = (gid and gid > 0) and gid or id,
                     is_air = is_air,
                     is_awacs = is_awacs,
+                    is_player = is_player,
+                    has_link16 = has_link16,
                 }
             end
         end

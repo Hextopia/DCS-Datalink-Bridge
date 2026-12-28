@@ -23,20 +23,24 @@ class CoalitionEchoRegistry {
 public:
     void clear() noexcept;
     void recordNativeSadlTn(std::uint32_t tn4);
+    void recordNativeSadlFlightGroup(std::uint32_t tn4);
     void recordBridgedSadlTn(std::uint32_t tn4);
     void recordBridgedL16Stn(std::uint32_t stn5);
     void recordBridgedL16TrackTn(std::uint32_t tn5);
 
+    bool isNativeSadlFlightGroup(std::uint32_t tn4) const noexcept;
     bool isEchoSadlTn(std::uint32_t tn4) const noexcept;
     bool isEchoL16Stn(std::uint32_t stn5) const noexcept;
     bool isEchoL16TrackTn(std::uint32_t tn5) const noexcept;
 
     std::optional<std::uint32_t> mapL16ToSadlTn(std::uint32_t l16_id, bool is_air_track = false);
+    std::optional<std::uint32_t> remapSadlPpliOnGroupCollision(std::uint32_t l16_id);
     std::optional<std::uint32_t> mapSadlToL16Stn(std::uint32_t sadl_tn4);
     std::optional<std::uint32_t> allocGroundL16TrackTn(std::uint64_t stable_key);
 
 private:
     std::unordered_set<std::uint32_t> native_sadl_tns_;
+    std::unordered_set<std::uint32_t> native_sadl_flight_groups_;
     std::unordered_set<std::uint32_t> bridged_sadl_tns_;
     std::unordered_set<std::uint32_t> bridged_l16_stns_;
     std::unordered_set<std::uint32_t> bridged_l16_track_tns_;

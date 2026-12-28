@@ -82,12 +82,30 @@ struct GroundMarker {
     std::string source_tn_octal4;
     std::string track_tn_octal4;
     bool is_hostile_target = false;
+    bool spi_cleared = false;
+    bool is_spi = false;
     int platform = 0;
     double lat_deg = 0.0;
     double lon_deg = 0.0;
     double alt_ft = 0.0;
     double course_deg = 0.0;
     double speed_kt = 0.0;
+};
+
+struct TargetSorting {
+    bool active = true;
+    int environment = 3;  // 1=Air, 2=Surface, 3=Land, 4/5=Subsurface
+    double lat_deg = 0.0;
+    double lon_deg = 0.0;
+    double alt_ft = 0.0;
+    double course_deg = 0.0;
+    double speed_kt = 0.0;
+    int identity = kIdentHostile;
+    int specific_type = 0;
+    std::string target_tn_octal5;
+    std::string sender_stn_octal5;
+    std::uint32_t sender_object_id = 0;
+    std::uint32_t target_object_id = 0;
 };
 
 struct MiniSpi {
@@ -103,12 +121,14 @@ struct DecodedLink16 {
         Ppli,
         AirTrack,
         PlatformStatus,
+        TargetSorting,
     };
 
     Kind kind = Kind::None;
     AirPpli ppli;
     AirTrack track;
     PlatformStatus status;
+    TargetSorting sorting;
 };
 
 struct DecodedSadl {
@@ -140,6 +160,8 @@ struct EntityInfo {
     bool is_air = false;
     bool is_awacs = false;
     std::uint64_t group_key = 0;
+    bool is_player = false;
+    bool has_link16 = false;
 };
 
 struct TxEnvelope {

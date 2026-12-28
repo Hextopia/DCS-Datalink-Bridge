@@ -77,6 +77,7 @@ private:
         void** pp_world_mgr = nullptr;
 
         using LinkBaseCtorFn = void(__fastcall*)(void*);
+        using LinkBaseDtorFn = void(__fastcall*)(void*);
         using LinkBaseSetFn = void(__fastcall*)(void*, void*);
 
         using GetBoxListFn = int(__fastcall*)(void*, const osg::Vec3f&, const osg::Vec3f&,
@@ -90,7 +91,7 @@ private:
 
         using TransiverCtorFn = void(__fastcall*)(void*, bool);
         using TransiverDtorFn = void(__fastcall*)(void*);
-        using TransiverSetBodyFn = void(__fastcall*)(void*, void*);
+        using TransiverSetPosFn = void(__fastcall*)(void*, void*);
         using TransiverSetDevicesFn = void(__fastcall*)(void*, double, double);
         using TransiverSetDoubleFn = void(__fastcall*)(void*, double);
         using TransiverSetModFn = void(__fastcall*)(void*, int);
@@ -113,6 +114,7 @@ private:
         using GetDlTypeFn = int(__fastcall*)(const void*);
 
         LinkBaseCtorFn link_ctor = nullptr;
+        LinkBaseDtorFn link_dtor = nullptr;
         LinkBaseSetFn link_set = nullptr;
 
         GetBoxListFn get_box_list = nullptr;
@@ -125,7 +127,7 @@ private:
 
         TransiverCtorFn tr_ctor = nullptr;
         TransiverDtorFn tr_dtor = nullptr;
-        TransiverSetBodyFn tr_set_body = nullptr;
+        TransiverSetPosFn tr_set_pos = nullptr;
         TransiverSetDevicesFn tr_set_devices = nullptr;
         TransiverSetDoubleFn tr_set_exact_freq = nullptr;
         TransiverSetDoubleFn tr_set_bw = nullptr;
@@ -158,7 +160,7 @@ private:
 
     struct BridgeNode {
         ObjectID object_id = 0;
-        void* moving_obj = nullptr;
+        cPointerTemplate<MovingObject>* unit_link = nullptr;
         int coalition = 0;
         std::size_t slot = 0;
         double last_x = 0.0;
@@ -192,6 +194,12 @@ private:
                                 double y_min, double y_max,
                                 double xz_half_extent_m,
                                 bool* out_confirmed_dead = nullptr) const noexcept;
+    void* findClosestMovingObjectInBox(double x, double z,
+                                       double y_min, double y_max,
+                                       double xz_half_extent_m) const noexcept;
+    bool initUnitLink(BridgeNode& node, void* moving_obj) noexcept;
+    void destroyUnitLink(BridgeNode& node) noexcept;
+    void* resolveNodeObject(const BridgeNode& node) const noexcept;
     bool createOwnedTerminal(TerminalHandle& out, void* moving_obj, DatalinkTypes dl_type,
                              double freq_hz, double bandwidth_hz, ObjectID node_id,
                              TxChannel channel, void* thunk_fn) noexcept;
@@ -202,7 +210,7 @@ private:
     bool attachNode(const TaggedBacnUnit& unit);
     void detachNode(ObjectID object_id) noexcept;
     void detachAllNodes() noexcept;
-    void updateNodeKinematics(BridgeNode& node, double now_sec);
+    void updateNodeKinematics(BridgeNode& node, void* moving_obj, double now_sec);
     void cacheEntityFromPointer(void* moving_obj, ObjectID id, int coalition,
                                 double now_sec, std::optional<TxChannel> channel);
     static bool passesHorizonCheck(double x1, double y1, double z1,
@@ -229,6 +237,7 @@ private:
     BridgeStats last_logged_stats_{};
 
     std::uint32_t slot_used_mask_ = 0u;
+    ObjectID last_resolved_sender_id_ = 0u;
     std::unordered_map<ObjectID, BridgeNode> nodes_;
     std::unordered_map<ObjectID, EntityInfo> mission_entities_;
     std::unordered_map<ObjectID, CachedEntity> entity_cache_;

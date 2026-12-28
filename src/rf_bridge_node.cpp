@@ -39,7 +39,7 @@ public:
 namespace dcs_bridge {
 namespace {
 
-constexpr std::size_t kMaxBridgeSlots = 31u;  // Slots 0..30 -> 7701..7737 / 77701..77737.
+constexpr std::size_t kMaxBridgeSlots = 31u;  // Slots 0..30 -> 7741..7777 / 77701..77737.
 constexpr std::size_t kTransiverOwnerBytes = wDatalinkCommunicator::kTransiverOwnerSize;
 constexpr std::size_t kStatusBytes = sizeof(DlinkNetSendTransiverStatusCmn);
 constexpr std::size_t kDlCommBytes = sizeof(wDatalinkCommunicator);
@@ -143,6 +143,7 @@ bool DcsBridgeRuntime::EngineBindings::ready() const noexcept {
            pp_vi_obj_mgr != nullptr &&
            pp_world_mgr != nullptr &&
            link_ctor != nullptr &&
+           link_dtor != nullptr &&
            link_set != nullptr &&
            get_box_list != nullptr &&
            mo_coalition != nullptr &&
@@ -152,7 +153,7 @@ bool DcsBridgeRuntime::EngineBindings::ready() const noexcept {
            mo_get_name != nullptr &&
            tr_ctor != nullptr &&
            tr_dtor != nullptr &&
-           tr_set_body != nullptr &&
+           tr_set_pos != nullptr &&
            tr_set_devices != nullptr &&
            tr_set_exact_freq != nullptr &&
            tr_set_bw != nullptr &&
@@ -264,6 +265,7 @@ bool DcsBridgeRuntime::refreshBindings() noexcept {
                              api_.pp_world_mgr);
 
     (void)dcs::resolveSymbol(L"edCore.dll", "??0LinkBase@@QEAA@XZ", api_.link_ctor);
+    (void)dcs::resolveSymbol(L"edCore.dll", "??1LinkBase@@QEAA@XZ", api_.link_dtor);
     (void)dcs::resolveSymbol(L"edCore.dll", "?Set@LinkBase@@IEAAXPEAVLinkHost@@@Z", api_.link_set);
 
     (void)dcs::resolveSymbol(L"edObjects.dll",
@@ -288,8 +290,8 @@ bool DcsBridgeRuntime::refreshBindings() noexcept {
 
     (void)dcs::resolveSymbol(L"wRadio.dll", "??0wTransiverOwner@@QEAA@_N@Z", api_.tr_ctor);
     (void)dcs::resolveSymbol(L"wRadio.dll", "??1wTransiverOwner@@UEAA@XZ", api_.tr_dtor);
-    (void)dcs::resolveSymbol(L"wRadio.dll", "?setBody@wTransiver@@UEAAXPEAVviObject@@@Z",
-                             api_.tr_set_body);
+    (void)dcs::resolveSymbol(L"wRadio.dll", "?setPosition@wTransiver@@UEAAXPEAVviObject@@@Z",
+                             api_.tr_set_pos);
     (void)dcs::resolveSymbol(L"wRadio.dll", "?setDevices@wTransiver@@UEAAXNN@Z",
                              api_.tr_set_devices);
     (void)dcs::resolveSymbol(L"wRadio.dll", "?setExactFrequency@wTransiver@@UEAAXN@Z",
@@ -427,10 +429,6 @@ bool DcsBridgeRuntime::debugInjectRx(ObjectID node_object_id, TxChannel channel,
         out_error = "codec not ready";
         return false;
     }
-    if (sender_object_id == 0u) {
-        out_error = "invalid sender id";
-        return false;
-    }
     if (raw_csv.empty()) {
         out_error = "empty csv";
         return false;
@@ -546,6 +544,87 @@ void* DcsBridgeRuntime::findMovingObjectInBox(ObjectID id, double x, double z,
     return nullptr;
 }
 
+void* DcsBridgeRuntime::findClosestMovingObjectInBox(double x, double z,
+                                                     double y_min, double y_max,
+                                                     double xz_half_extent_m) const noexcept {
+    if (!api_.ready() || !api_.pp_vi_obj_mgr || !*api_.pp_vi_obj_mgr) {
+        return nullptr;
+    }
+
+    const float hx = static_cast<float>(xz_half_extent_m);
+    const osg::Vec3f min_pt{static_cast<float>(x) - hx,
+                            static_cast<float>(y_min),
+                            static_cast<float>(z) - hx};
+    const osg::Vec3f max_pt{static_cast<float>(x) + hx,
+                            static_cast<float>(y_max),
+                            static_cast<float>(z) + hx};
+
+    void* candidates[kMaxBoxCandidates]{};
+    const int count = api_.get_box_list(*api_.pp_vi_obj_mgr, min_pt, max_pt,
+                                        candidates, kMaxBoxCandidates, 0xFFFFFFFFu);
+    void* best_obj = nullptr;
+    double best_dist_sq = xz_half_extent_m * xz_half_extent_m;
+    for (int i = 0; i < count && i < kMaxBoxCandidates; ++i) {
+        void* obj = candidates[i];
+        if (obj == nullptr || !isMovingObjectRtti(obj) || api_.mo_is_dead(obj)) {
+            continue;
+        }
+        if (readObjectId(obj) == 0u || !isValidCoalition(api_.mo_coalition(obj))) {
+            continue;
+        }
+        osg::Vec3d pt{};
+        api_.mo_get_point(obj, &pt);
+        const double dx = pt.x - x;
+        const double dz = pt.z - z;
+        const double dist_sq = dx * dx + dz * dz;
+        if (dist_sq <= best_dist_sq) {
+            best_dist_sq = dist_sq;
+            best_obj = obj;
+        }
+    }
+    return best_obj;
+}
+
+bool DcsBridgeRuntime::initUnitLink(BridgeNode& node, void* moving_obj) noexcept {
+    destroyUnitLink(node);
+    if (moving_obj == nullptr || api_.link_ctor == nullptr || api_.link_set == nullptr) {
+        return false;
+    }
+    auto* mem = _aligned_malloc(sizeof(cPointerTemplate<MovingObject>),
+                                alignof(cPointerTemplate<MovingObject>));
+    if (mem == nullptr) {
+        return false;
+    }
+    std::memset(mem, 0, sizeof(cPointerTemplate<MovingObject>));
+    api_.link_ctor(mem);
+    api_.link_set(mem, static_cast<std::byte*>(moving_obj) + kLinkHostOffset);
+    node.unit_link = static_cast<cPointerTemplate<MovingObject>*>(mem);
+    return true;
+}
+
+void DcsBridgeRuntime::destroyUnitLink(BridgeNode& node) noexcept {
+    if (node.unit_link == nullptr) {
+        return;
+    }
+    if (api_.link_dtor != nullptr) {
+        api_.link_dtor(node.unit_link);
+    }
+    _aligned_free(node.unit_link);
+    node.unit_link = nullptr;
+}
+
+void* DcsBridgeRuntime::resolveNodeObject(const BridgeNode& node) const noexcept {
+    if (node.unit_link == nullptr) {
+        return nullptr;
+    }
+    void* host = nullptr;
+    std::memcpy(&host, reinterpret_cast<const std::byte*>(node.unit_link) + 0x10u, sizeof(host));
+    if (host == nullptr) {
+        return nullptr;
+    }
+    return static_cast<std::byte*>(host) - kLinkHostOffset;
+}
+
 std::optional<std::size_t> DcsBridgeRuntime::allocSlot() noexcept {
     for (std::size_t i = 0u; i < kMaxBridgeSlots; ++i) {
         const std::uint32_t bit = 1u << static_cast<unsigned>(i);
@@ -585,7 +664,10 @@ bool DcsBridgeRuntime::createOwnedTerminal(TerminalHandle& out, void* moving_obj
     out.owned = true;
 
     api_.tr_ctor(out.transiver, false);
-    api_.tr_set_body(out.transiver, moving_obj);
+    // Use setPosition (snapshots wPosition3 and leaves body_ = nullptr) so mid-tick
+    // Group:destroy() / MovingObject::~MovingObject() can never cause a _purecall in
+    // wRadioDevice::Position() during wRadioPropagationInterface::update().
+    api_.tr_set_pos(out.transiver, moving_obj);
     api_.tr_set_devices(out.transiver, kRxSensitivityVm, kTxPowerW);
     api_.tr_set_exact_freq(out.transiver, freq_hz);
     api_.tr_set_bw(out.transiver, bandwidth_hz);
@@ -724,10 +806,18 @@ void DcsBridgeRuntime::cacheEntityFromPointer(void* moving_obj, ObjectID id, int
     auto& ce = entity_cache_[id];
     ce.info.object_id = id;
     ce.info.coalition = coalition;
-    ce.info.is_air = (speed_ms >= kAirborneSpeedThresholdMs);
-    ce.info.group_key = (grp != nullptr)
-                            ? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(grp))
-                            : static_cast<std::uint64_t>(id);
+    if (const auto me = mission_entities_.find(id); me != mission_entities_.end()) {
+        ce.info.is_air = me->second.is_air;
+        ce.info.is_awacs = me->second.is_awacs;
+        ce.info.group_key = me->second.group_key;
+        ce.info.is_player = me->second.is_player;
+        ce.info.has_link16 = me->second.has_link16;
+    } else {
+        ce.info.is_air = (speed_ms >= kAirborneSpeedThresholdMs);
+        ce.info.group_key = (grp != nullptr)
+                                ? static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(grp))
+                                : static_cast<std::uint64_t>(id);
+    }
     ce.x = pt.x;
     ce.y = pt.y;
     ce.z = pt.z;
@@ -741,9 +831,9 @@ void DcsBridgeRuntime::cacheEntityFromPointer(void* moving_obj, ObjectID id, int
     }
 }
 
-void DcsBridgeRuntime::updateNodeKinematics(BridgeNode& node, double now_sec) {
+void DcsBridgeRuntime::updateNodeKinematics(BridgeNode& node, void* moving_obj, double now_sec) {
     osg::Vec3d pt{};
-    api_.mo_get_point(node.moving_obj, &pt);
+    api_.mo_get_point(moving_obj, &pt);
     node.last_x = pt.x;
     node.last_y = pt.y;
     node.last_z = pt.z;
@@ -751,7 +841,7 @@ void DcsBridgeRuntime::updateNodeKinematics(BridgeNode& node, double now_sec) {
     double lat_deg = 0.0;
     double lon_deg = 0.0;
     MapCoordsSpace::MapCoords::LatLon(pt.x, pt.z, lat_deg, lon_deg);
-    const osg::Vec3f* vel = api_.mo_velocity(node.moving_obj);
+    const osg::Vec3f* vel = api_.mo_velocity(moving_obj);
     const double speed_ms = computeSpeedMs(vel);
 
     NodeDescriptor desc{};
@@ -759,7 +849,7 @@ void DcsBridgeRuntime::updateNodeKinematics(BridgeNode& node, double now_sec) {
     desc.coalition = node.coalition;
     desc.is_air = (speed_ms >= kAirborneSpeedThresholdMs);
     desc.slot = node.slot;
-    desc.callsign = sanitizeCallsign(edToStd(api_.mo_get_name(node.moving_obj)));
+    desc.callsign = sanitizeCallsign(edToStd(api_.mo_get_name(moving_obj)));
     desc.lat_deg = lat_deg;
     desc.lon_deg = lon_deg;
     desc.alt_ft = pt.y * kMetersToFeet;
@@ -767,7 +857,7 @@ void DcsBridgeRuntime::updateNodeKinematics(BridgeNode& node, double now_sec) {
     desc.speed_kt = speed_ms * kMsToKnots;
     core_.addOrUpdateNode(desc);
 
-    cacheEntityFromPointer(node.moving_obj, node.object_id, node.coalition, now_sec, std::nullopt);
+    cacheEntityFromPointer(moving_obj, node.object_id, node.coalition, now_sec, std::nullopt);
 }
 
 bool DcsBridgeRuntime::attachNode(const TaggedBacnUnit& unit) {
@@ -794,7 +884,8 @@ bool DcsBridgeRuntime::attachNode(const TaggedBacnUnit& unit) {
 
     auto existing = nodes_.find(unit.object_id);
     if (existing != nodes_.end()) {
-        if (existing->second.moving_obj == moving_obj && existing->second.coalition == coalition) {
+        if (resolveNodeObject(existing->second) == moving_obj &&
+            existing->second.coalition == coalition) {
             return true;
         }
         detachNode(unit.object_id);
@@ -808,12 +899,15 @@ bool DcsBridgeRuntime::attachNode(const TaggedBacnUnit& unit) {
 
     BridgeNode node{};
     node.object_id = unit.object_id;
-    node.moving_obj = moving_obj;
     node.coalition = coalition;
     node.slot = *slot;
     node.last_x = unit.x;
     node.last_y = unit.y;
     node.last_z = unit.z;
+    if (!initUnitLink(node, moving_obj)) {
+        releaseSlot(*slot);
+        return false;
+    }
 
     // Attempt borrowing an existing Link-16 terminal (e.g., stock E-3A) BEFORE creating
     // node.sadl so wCommunicator::getById cannot observe our own newly created SADL terminal.
@@ -826,6 +920,7 @@ bool DcsBridgeRuntime::attachNode(const TaggedBacnUnit& unit) {
                              TxChannel::Sadl,
                              reinterpret_cast<void*>(&DcsBridgeRuntime::onSadlReceiveThunk))) {
         destroyTerminal(node.l16);
+        destroyUnitLink(node);
         releaseSlot(*slot);
         return false;
     }
@@ -843,6 +938,7 @@ bool DcsBridgeRuntime::attachNode(const TaggedBacnUnit& unit) {
                 TxChannel::Link16,
                 reinterpret_cast<void*>(&DcsBridgeRuntime::onLink16ReceiveThunk))) {
             destroyTerminal(node.sadl);
+            destroyUnitLink(node);
             releaseSlot(*slot);
             return false;
         }
@@ -852,10 +948,11 @@ bool DcsBridgeRuntime::attachNode(const TaggedBacnUnit& unit) {
     if (!inserted) {
         destroyTerminal(node.l16);
         destroyTerminal(node.sadl);
+        destroyUnitLink(node);
         releaseSlot(node.slot);
         return false;
     }
-    updateNodeKinematics(it->second, current_model_time_);
+    updateNodeKinematics(it->second, moving_obj, current_model_time_);
 
     std::ostringstream oss;
     oss << "Attached BACN node id=" << it->second.object_id
@@ -874,6 +971,7 @@ void DcsBridgeRuntime::detachNode(ObjectID object_id) noexcept {
     core_.removeNode(object_id);
     destroyTerminal(it->second.l16);
     destroyTerminal(it->second.sadl);
+    destroyUnitLink(it->second);
     releaseSlot(it->second.slot);
     nodes_.erase(it);
 }
@@ -883,6 +981,7 @@ void DcsBridgeRuntime::detachAllNodes() noexcept {
         (void)id;
         destroyTerminal(node.l16);
         destroyTerminal(node.sadl);
+        destroyUnitLink(node);
         releaseSlot(node.slot);
     }
     nodes_.clear();
@@ -1003,17 +1102,20 @@ void DcsBridgeRuntime::step() {
 
     std::vector<ObjectID> dead_ids;
     for (auto& [id, node] : nodes_) {
-        if (node.moving_obj == nullptr || api_.mo_is_dead(node.moving_obj)) {
+        void* mo = resolveNodeObject(node);
+        if (mo == nullptr || api_.mo_is_dead(mo)) {
             dead_ids.push_back(id);
             continue;
         }
         if (node.sadl.owned && node.sadl.transiver != nullptr) {
+            api_.tr_set_pos(node.sadl.transiver, mo);
             api_.tr_update(node.sadl.transiver);
         }
         if (node.l16.owned && node.l16.transiver != nullptr) {
+            api_.tr_set_pos(node.l16.transiver, mo);
             api_.tr_update(node.l16.transiver);
         }
-        updateNodeKinematics(node, now_sec);
+        updateNodeKinematics(node, mo, now_sec);
     }
 
     for (ObjectID id : dead_ids) {
@@ -1055,8 +1157,33 @@ void DcsBridgeRuntime::step() {
 
 std::optional<EntityInfo> DcsBridgeRuntime::lookupSender(std::uint32_t object_id,
                                                          double lat_deg, double lon_deg) {
-    if (object_id == 0u || !api_.ready()) {
+    last_resolved_sender_id_ = object_id;
+    if (!api_.ready()) {
         return std::nullopt;
+    }
+
+    if (object_id == 0u) {
+        if (lat_deg == 0.0 && lon_deg == 0.0) {
+            return std::nullopt;
+        }
+        double x = 0.0;
+        double z = 0.0;
+        MapCoordsSpace::MapCoords::GetCoords(lat_deg, lon_deg, x, z);
+        void* mo = findClosestMovingObjectInBox(x, z, -5000.0, 30000.0, kSenderHalfExtentM);
+        if (mo == nullptr) {
+            return std::nullopt;
+        }
+        const ObjectID real_id = readObjectId(mo);
+        const int coalition = api_.mo_coalition(mo);
+        if (real_id == 0u || !isValidCoalition(coalition)) {
+            return std::nullopt;
+        }
+        last_resolved_sender_id_ = real_id;
+        cacheEntityFromPointer(mo, real_id, coalition, current_model_time_, std::nullopt);
+        if (const auto me = mission_entities_.find(real_id); me != mission_entities_.end()) {
+            return me->second;
+        }
+        return entity_cache_[real_id].info;
     }
 
     if (const auto me = mission_entities_.find(object_id); me != mission_entities_.end()) {
@@ -1215,6 +1342,7 @@ void DcsBridgeRuntime::handleReceive(const void* comm, TxChannel channel,
     handleModelTimeRewind(now_sec);
 
     const std::string_view csv(msg.message.c_str(), msg.message.size());
+    last_resolved_sender_id_ = msg.senderID;
     recordCapturedFrame(captured_rx_, it->second.node_id, channel, msg.senderID, csv);
     if (channel == TxChannel::Link16) {
         core_.onLink16Message(it->second.node_id, msg.senderID, csv, current_model_time_);
@@ -1223,15 +1351,17 @@ void DcsBridgeRuntime::handleReceive(const void* comm, TxChannel channel,
     }
 
     // Update band flags after core_ calls lookupSender so newly cached senders are tagged immediately.
-    if (msg.senderID != 0u) {
-        auto ce = entity_cache_.find(msg.senderID);
+    const ObjectID effective_id =
+        (msg.senderID != 0u) ? msg.senderID : last_resolved_sender_id_;
+    if (effective_id != 0u) {
+        auto ce = entity_cache_.find(effective_id);
         if (ce == entity_cache_.end()) {
-            if (const auto me = mission_entities_.find(msg.senderID);
+            if (const auto me = mission_entities_.find(effective_id);
                 me != mission_entities_.end()) {
                 CachedEntity entry{};
                 entry.info = me->second;
                 entry.last_seen_sec = current_model_time_;
-                ce = entity_cache_.emplace(msg.senderID, entry).first;
+                ce = entity_cache_.emplace(effective_id, entry).first;
             }
         }
         if (ce != entity_cache_.end()) {
