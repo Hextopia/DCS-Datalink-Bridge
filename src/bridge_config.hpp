@@ -14,20 +14,20 @@ enum class MpMailFallbackMode {
 
 struct BridgeConfig {
     std::string tag_token = "BACN";
-    double step_interval_sec = 0.5;
+    double step_interval_sec = 0.25;
     double track_expiry_sec = 30.0;
     double mini_spi_expiry_sec = 6.0;
-    double heartbeat_cadence_sec = 10.0;
-    double ppli_cadence_sec = 6.0;
-    double air_contact_cadence_sec = 3.0;
-    double mini_spi_cadence_sec = 2.0;
-    double status_cadence_sec = 30.0;
-    double hostile_ground_cadence_sec = 4.0;
-    double friendly_ground_cadence_sec = 10.0;
+    double heartbeat_cadence_sec = 5.0;
+    double ppli_cadence_sec = 1.5;
+    double air_contact_cadence_sec = 1.5;
+    double mini_spi_cadence_sec = 1.0;
+    double status_cadence_sec = 15.0;
+    double hostile_ground_cadence_sec = 2.0;
+    double friendly_ground_cadence_sec = 5.0;
     int max_friendly_ground_groups = 16;
     int max_air_tracks = 24;
-    int max_tx_msgs_per_sec = 8;
-    int max_tx_burst_per_tick = 4;
+    int max_tx_msgs_per_sec = 24;
+    int max_tx_burst_per_tick = 8;
     bool allow_human_relay = false;
     bool allow_unsafe_mp_fallback = false;
     MpMailFallbackMode mp_mail_fallback = MpMailFallbackMode::Auto;

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <limits>
 #include <system_error>
 
 namespace dcs_bridge {
@@ -155,7 +156,21 @@ bool isHostileOrUnknownIdentity(int identity) noexcept {
 int mapAirSpecificTypeToSadlPlatform(int air_specific_type) noexcept {
     switch (air_specific_type) {
         case kAirSpecificA10:
+        case 43:   // SADL A-10
+        case 59:   // Su-25
+        case 93:   // Su-39
+        case 323:  // AV-8B
+        case 257:  // A-6
             return kPlatAttack;
+        case 261:  // B-1
+        case 262:  // B-52
+        case 291:  // Tu-16
+        case 293:  // Tu-22
+        case 294:  // Tu-95
+        case 295:  // Tu-142
+        case 298:  // Tu-160
+        case 90:   // Su-34
+            return kPlatBomber;
         case kAirSpecificF16:
         case kAirSpecificFA18:
         case kAirSpecificMg29:
@@ -170,15 +185,15 @@ std::string formatTadilJ23(const AirTrack& trk, std::uint32_t track_tn5, int air
         return {};
     }
 
-    const std::string tn5_octal = formatOctal5(track_tn5);
+    const std::uint32_t wire_tn19 = octal15ToL16Tn19(track_tn5);
     const double alt_ft = normalizeSignedZero(trk.alt_ft, 1.0);
     const double lat_deg = normalizeSignedZero(trk.lat_deg, 1e6);
     const double lon_deg = normalizeSignedZero(trk.lon_deg, 1e6);
     const double course_deg = normalizeSignedZero(trk.course_deg, 10.0);
     const double speed_kt = normalizeSignedZero(trk.speed_kt, 10.0);
 
-    return formatCsv("TADIL J,23,%s,%.0f,%d,%.6f,%.6f,%.1f,%.1f,1,7,%d,%u",
-                     tn5_octal.c_str(),
+    return formatCsv("TADIL J,23,%u,%.0f,%d,%.6f,%.6f,%.1f,%.1f,1,7,%d,%u",
+                     wire_tn19,
                      alt_ft,
                      trk.identity,
                      lat_deg,
@@ -197,7 +212,12 @@ std::optional<AirTrack> parseTadilJ23(std::string_view csv) {
     if (cols[0] != "TADIL J" || cols[1] != "23") {
         return std::nullopt;
     }
-    if (!parseOctal(cols[2], kTrackTnDigits).has_value()) {
+    std::uint32_t raw_tn = 0u;
+    if (!parseStrictUint32(cols[2], raw_tn)) {
+        return std::nullopt;
+    }
+    const auto oct15 = l16Tn19ToOctal15(static_cast<std::uint64_t>(raw_tn));
+    if (!oct15.has_value()) {
         return std::nullopt;
     }
 
@@ -217,17 +237,20 @@ std::optional<AirTrack> parseTadilJ23(std::string_view csv) {
         return std::nullopt;
     }
 
-    out.track_tn_octal = std::string(cols[2]);
+    out.track_tn_octal = formatOctal5(*oct15);
+    out.platform = mapAirSpecificTypeToSadlPlatform(out.air_specific_type);
     return out;
 }
 
 std::string formatTadilJ60(const PlatformStatus& status) {
-    if (!parseOctal(status.stn_octal5, kTrackTnDigits).has_value()) {
+    const auto stn15 = parseOctal(status.stn_octal5, kTrackTnDigits);
+    if (!stn15.has_value()) {
         return {};
     }
 
-    return formatCsv("TADIL J,60,%s,0,%d,%d,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0",
-                     status.stn_octal5.c_str(),
+    const std::uint32_t wire_stn19 = octal15ToL16Tn19(*stn15);
+    return formatCsv("TADIL J,60,%u,0,%d,%d,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0",
+                     wire_stn19,
                      status.fuel,
                      status.air_specific_type);
 }
@@ -240,17 +263,28 @@ std::optional<PlatformStatus> parseTadilJ60(std::string_view csv) {
     if (cols[0] != "TADIL J" || cols[1] != "60") {
         return std::nullopt;
     }
-    if (!parseOctal(cols[2], kTrackTnDigits).has_value()) {
+    std::uint32_t raw_stn = 0u;
+    if (!parseStrictUint32(cols[2], raw_stn)) {
+        return std::nullopt;
+    }
+    const auto oct15 = l16Tn19ToOctal15(static_cast<std::uint64_t>(raw_stn));
+    if (!oct15.has_value()) {
         return std::nullopt;
     }
 
+    double fuel_dbl = 0.0;
     PlatformStatus out{};
-    if (!parseStrictInt(cols[4], out.fuel) ||
+    if (!parseStrictFiniteDouble(cols[4], fuel_dbl) ||
         !parseStrictInt(cols[5], out.air_specific_type)) {
         return std::nullopt;
     }
+    if (fuel_dbl < static_cast<double>(std::numeric_limits<int>::min()) ||
+        fuel_dbl > static_cast<double>(std::numeric_limits<int>::max())) {
+        return std::nullopt;
+    }
 
-    out.stn_octal5 = std::string(cols[2]);
+    out.stn_octal5 = formatOctal5(*oct15);
+    out.fuel = static_cast<int>(std::llround(fuel_dbl));
     return out;
 }
 

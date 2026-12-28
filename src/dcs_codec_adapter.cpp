@@ -28,8 +28,10 @@ public:
                                          const ed::string& callsign, ed::string& out_csv);
 
     // ?packAirTrack@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@0HHHNNNNNAEAV23@@Z
+    // Verified against live DCS 2.9.34 wRadio.dll disassembly (0x1800522A0):
+    // arg3=platform (enum 0x1B, col 9), arg4=specific_type (enum 0x1D, col 10), arg5=identity (enum 0x1A, col 8).
     DCS_DLLIMPORT static int packAirTrack(const ed::string& src_tn, const ed::string& track_tn,
-                                          int identity, int platform, int environment,
+                                          int platform, int specific_type, int identity,
                                           double alt_ft, double lat_deg, double lon_deg,
                                           double course_deg, double speed_kt, ed::string& out_csv);
 
@@ -40,8 +42,9 @@ public:
                                             ed::string& out_csv);
 
     // ?packLandTrack@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@0HHHNNNNNAEAV23@@Z
+    // Same (platform, specific_type, identity) order as packAirTrack (0x180052C00).
     DCS_DLLIMPORT static int packLandTrack(const ed::string& src_tn, const ed::string& track_tn,
-                                           int identity, int platform, int environment,
+                                           int platform, int specific_type, int identity,
                                            double alt_ft, double lat_deg, double lon_deg,
                                            double course_deg, double speed_kt, ed::string& out_csv);
 
@@ -125,13 +128,13 @@ constexpr double kSentinelSpeedKt = 321.0;
 constexpr const char* kSentinelSrcTn = "7701";
 constexpr const char* kSentinelTrkTn = "0123";
 constexpr const char* kSentinelCallsign = "TST1";
-constexpr int kSentinelTrackIdent = 2;
-constexpr int kSentinelTrackPlat = 3;
-constexpr int kSentinelTrackEnv = 4;
+constexpr int kSentinelTrackPlat = 2;
+constexpr int kSentinelTrackSpec = 3;
+constexpr int kSentinelTrackIdent = 4;
 constexpr ObjectID kSentinelObjectId = 0x01001234u;
-constexpr std::uint64_t kSentinelL16Tn = 012345u;
+constexpr std::uint32_t kSentinelL16Oct15 = 012345u;
 constexpr const char* kSentinelJ23Csv =
-    "TADIL J,23,01234,12345,6,35.123400,-115.567800,271.5,321.0,1,7,259,16777216";
+    "TADIL J,23,114689,12345,6,35.123400,-115.567800,271.5,321.0,1,7,259,16777216";
 
 std::string edToStd(const ed::string& s) {
     const char* ptr = s.c_str();
@@ -431,7 +434,13 @@ void DcsCodecAdapter::ensureScratchFresh() noexcept {
     if (wradio != cached_wradio_) {
         cached_wradio_ = wradio;
         self_test_passed_ = false;
+        logged_first_j16_ = false;
         logged_first_j23_ = false;
+        logged_first_j60_ = false;
+        logged_first_j91_ = false;
+        logged_first_sadl_j2_2_ = false;
+        logged_first_sadl_k05_01_ = false;
+        logged_first_sadl_j12_6_ = false;
         j2_2_map_ = {};
         j3_2_map_ = {};
         j3_5_map_ = {};
@@ -463,6 +472,13 @@ void DcsCodecAdapter::assignEdString(ed::string& dst, std::string_view value) no
 bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
     refreshModuleHandles();
     self_test_passed_ = false;
+    logged_first_j16_ = false;
+    logged_first_j23_ = false;
+    logged_first_j60_ = false;
+    logged_first_j91_ = false;
+    logged_first_sadl_j2_2_ = false;
+    logged_first_sadl_k05_01_ = false;
+    logged_first_sadl_j12_6_ = false;
     std::ostringstream report;
     bool all_ok = true;
 
@@ -520,7 +536,7 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         assignEdString(scratch_out_, "");
         const int rc = SADL_msgsPacker::packAirTrack(
             scratch_arg0_, scratch_arg1_,
-            kSentinelTrackIdent, kSentinelTrackPlat, kSentinelTrackEnv,
+            kSentinelTrackPlat, kSentinelTrackSpec, kSentinelTrackIdent,
             kSentinelAltFt, kSentinelLat, kSentinelLon,
             kSentinelCourseDeg, kSentinelSpeedKt, scratch_out_);
         const std::string csv = edToStd(scratch_out_);
@@ -530,10 +546,11 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         map.col_count = static_cast<int>(cols.size());
         map.src_tn = findStringCol(cols, kSentinelSrcTn);
         map.track_tn = findStringCol(cols, kSentinelTrkTn, map.src_tn);
-        const int env_col = findIntCol(cols, kSentinelTrackEnv, {map.src_tn, map.track_tn});
-        map.identity = findIntCol(cols, kSentinelTrackIdent, {map.src_tn, map.track_tn, env_col});
+        map.identity = findIntCol(cols, kSentinelTrackIdent, {map.src_tn, map.track_tn});
         map.platform = findIntCol(cols, kSentinelTrackPlat,
-                                  {map.src_tn, map.track_tn, env_col, map.identity});
+                                  {map.src_tn, map.track_tn, map.identity});
+        const int spec_col = findIntCol(cols, kSentinelTrackSpec,
+                                        {map.src_tn, map.track_tn, map.identity, map.platform});
         map.lat = findNumericCol(cols, kSentinelLat, kGeoToleranceDeg);
         map.lon = findNumericCol(cols, kSentinelLon, kGeoToleranceDeg, {map.lat});
         map.alt = findNumericCol(cols, kSentinelAltFt, kAltToleranceFt, {map.lat, map.lon});
@@ -542,9 +559,8 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         map.speed = findNumericCol(cols, kSentinelSpeedKt, kSpeedToleranceKt,
                                    {map.lat, map.lon, map.alt, map.course});
         map.valid = parsed && map.src_tn > 0 && map.track_tn > 0 &&
-                    env_col > 0 && map.identity > 0 && map.platform > 0 &&
-                    map.identity != env_col && map.platform != env_col &&
-                    map.identity != map.platform &&
+                    map.identity > 0 && map.platform > 0 && spec_col > 0 &&
+                    map.identity < map.platform && map.platform < spec_col &&
                     map.lat > 0 && map.lon > 0 && map.alt > 0 &&
                     map.course > 0 && map.speed > 0;
         std::string detail;
@@ -553,8 +569,8 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         j3_2_map_ = map;
         std::ostringstream sub;
         sub << "SADL.J3_2(rc=" << rc << ",ok=" << (map.valid && acc_ok)
-            << ",envCol=" << env_col << ",identCol=" << map.identity
-            << ",platCol=" << map.platform << "," << detail << ",csv=\"" << csv << "\")";
+            << ",identCol=" << map.identity << ",platCol=" << map.platform
+            << ",specCol=" << spec_col << "," << detail << ",csv=\"" << csv << "\")";
         emitSubTest(sub.str());
         all_ok = all_ok && map.valid && acc_ok;
     }
@@ -630,7 +646,7 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         assignEdString(scratch_out_, "");
         const int rc = SADL_msgsPacker::packLandTrack(
             scratch_arg0_, scratch_arg1_,
-            kSentinelTrackIdent, kSentinelTrackPlat, kSentinelTrackEnv,
+            kSentinelTrackPlat, kSentinelTrackSpec, kSentinelTrackIdent,
             kSentinelAltFt, kSentinelLat, kSentinelLon,
             kSentinelCourseDeg, kSentinelSpeedKt, scratch_out_);
         const std::string csv = edToStd(scratch_out_);
@@ -640,10 +656,11 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         map.col_count = static_cast<int>(cols.size());
         map.src_tn = findStringCol(cols, kSentinelSrcTn);
         map.track_tn = findStringCol(cols, kSentinelTrkTn, map.src_tn);
-        const int env_col = findIntCol(cols, kSentinelTrackEnv, {map.src_tn, map.track_tn});
-        map.identity = findIntCol(cols, kSentinelTrackIdent, {map.src_tn, map.track_tn, env_col});
+        map.identity = findIntCol(cols, kSentinelTrackIdent, {map.src_tn, map.track_tn});
         map.platform = findIntCol(cols, kSentinelTrackPlat,
-                                  {map.src_tn, map.track_tn, env_col, map.identity});
+                                  {map.src_tn, map.track_tn, map.identity});
+        const int spec_col = findIntCol(cols, kSentinelTrackSpec,
+                                        {map.src_tn, map.track_tn, map.identity, map.platform});
         map.lat = findNumericCol(cols, kSentinelLat, kGeoToleranceDeg);
         map.lon = findNumericCol(cols, kSentinelLon, kGeoToleranceDeg, {map.lat});
         map.alt = findNumericCol(cols, kSentinelAltFt, kAltToleranceFt, {map.lat, map.lon});
@@ -655,15 +672,14 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         const bool acc_ok = parsed && verifySadlParserAccessors(
             csv, &SADL_msgsParser::J3_5::getIdx, &SADL_msgsParser::J3_5::getLastIdx, detail);
         map.valid = parsed && acc_ok && map.src_tn > 0 && map.track_tn > 0 &&
-                    env_col > 0 && map.identity > 0 && map.platform > 0 &&
-                    map.identity != env_col && map.platform != env_col &&
-                    map.identity != map.platform &&
+                    map.identity > 0 && map.platform > 0 && spec_col > 0 &&
+                    map.identity < map.platform && map.platform < spec_col &&
                     map.lat > 0 && map.lon > 0 && map.alt > 0;
         j3_5_map_ = map;
         std::ostringstream sub;
         sub << "SADL.J3_5(rc=" << rc << ",ok=" << map.valid
-            << ",envCol=" << env_col << ",identCol=" << map.identity
-            << ",platCol=" << map.platform << "," << detail << ",csv=\"" << csv << "\")";
+            << ",identCol=" << map.identity << ",platCol=" << map.platform
+            << ",specCol=" << spec_col << "," << detail << ",csv=\"" << csv << "\")";
         emitSubTest(sub.str());
     }
 
@@ -712,7 +728,7 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         in.motion.speed_knots = kSentinelSpeedKt;
         in.motion.object_id = kSentinelObjectId;
         populateL16Callsign(in, kSentinelCallsign);
-        in.track_number = kSentinelL16Tn;
+        in.track_number = static_cast<std::uint64_t>(octal15ToL16Tn19(kSentinelL16Oct15));
 
         assignEdString(scratch_out_, "");
         const int pack_rc = TADIL_J::msgPacker::packAirPPLI(in, scratch_out_);
@@ -725,14 +741,14 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
                                   ? TADIL_J::msgPacker::unpackAirPPLI(out)
                                   : -1;
         const bool rt_ok =
-            parsed && msg_kind == 16 &&
+            parsed && msg_kind == 16 && pack_rc > 0 && unpack_rc > 0 &&
             nearValue(out.motion.altitude_ft, kSentinelAltFt, kAltToleranceFt) &&
             nearValue(out.motion.latitude_deg, kSentinelLat, kGeoToleranceDeg) &&
             nearValue(out.motion.longitude_deg, kSentinelLon, kGeoToleranceDeg) &&
             nearValue(out.motion.course_deg, kSentinelCourseDeg, kCourseToleranceDeg) &&
             nearValue(out.motion.speed_knots, kSentinelSpeedKt, kSpeedToleranceKt) &&
             out.motion.object_id == kSentinelObjectId &&
-            out.track_number == kSentinelL16Tn;
+            out.track_number == in.track_number;
         std::ostringstream sub;
         sub << "L16.J16(packRc=" << pack_rc << ",kind=" << msg_kind
             << ",unpackRc=" << unpack_rc << ",ok=" << rt_ok
@@ -741,7 +757,7 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         all_ok = all_ok && rt_ok;
     }
 
-    // 6. TADIL J,23 col [12] runtime probe (diagnostic log only; never reads trailing in live flows).
+    // 6. TADIL J,23 unpack & DataAirTrack.trailing layout verification (+0x00 tn, +0x08 ident, +0x14 spec).
     {
         assignEdString(scratch_in_, kSentinelJ23Csv);
         const bool parsed = TADIL_J::msgParser::parse(scratch_in_);
@@ -751,16 +767,24 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
         const int unpack_rc = (parsed && msg_kind == 23)
                                   ? TADIL_J::msgPacker::unpackAirTrack(trk)
                                   : -1;
+        std::uint64_t raw_tn = 0u;
+        std::int32_t raw_ident = 0;
+        std::int32_t raw_spec = 0;
+        std::memcpy(&raw_tn, trk.trailing, sizeof(raw_tn));
+        std::memcpy(&raw_ident, trk.trailing + 8u, sizeof(raw_ident));
+        std::memcpy(&raw_spec, trk.trailing + 20u, sizeof(raw_spec));
         const bool j23_ok =
-            parsed && msg_kind == 23 &&
+            parsed && msg_kind == 23 && unpack_rc > 0 &&
             nearValue(trk.motion.latitude_deg, kSentinelLat, kGeoToleranceDeg) &&
-            nearValue(trk.motion.longitude_deg, kSentinelLon, kGeoToleranceDeg);
+            nearValue(trk.motion.longitude_deg, kSentinelLon, kGeoToleranceDeg) &&
+            raw_tn == 114689ull && raw_ident == 6 && raw_spec == 259;
         std::ostringstream sub;
         sub << "L16.J23Probe(kind=" << msg_kind << ",unpackRc=" << unpack_rc
             << ",ok=" << j23_ok
             << ",alt=" << trk.motion.altitude_ft
             << ",objId=" << trk.motion.object_id
-            << ",col12Sent=259,trailHex=" << formatHexBytes(trk.trailing, 16u) << ")";
+            << ",tn=" << raw_tn << ",ident=" << raw_ident << ",spec=" << raw_spec
+            << ",trailHex=" << formatHexBytes(trk.trailing, 24u) << ")";
         emitSubTest(sub.str());
         all_ok = all_ok && j23_ok;
     }
@@ -802,6 +826,12 @@ DecodedLink16 DcsCodecAdapter::decodeLink16(std::string_view csv, std::uint32_t 
         if (parsed.has_value()) {
             out.kind = DecodedLink16::Kind::PlatformStatus;
             out.status = *parsed;
+            if (!logged_first_j60_) {
+                logged_first_j60_ = true;
+                std::ostringstream oss;
+                oss << "First live TADIL J,60 sender=" << sender_id << " csv=" << csv;
+                emitLog(oss.str());
+            }
         }
         return out;
     }
@@ -814,7 +844,7 @@ DecodedLink16 DcsCodecAdapter::decodeLink16(std::string_view csv, std::uint32_t 
     const int kind = TADIL_J::msgParser::getInt(static_cast<TADIL_J::DataElement>(1));
     if (kind == 16) {
         TADIL_J::DataAirPPLI ppli{};
-        if (TADIL_J::msgPacker::unpackAirPPLI(ppli) < 0) {
+        if (TADIL_J::msgPacker::unpackAirPPLI(ppli) <= 0) {
             return out;
         }
         if (!std::isfinite(ppli.motion.latitude_deg) || !std::isfinite(ppli.motion.longitude_deg) ||
@@ -822,8 +852,12 @@ DecodedLink16 DcsCodecAdapter::decodeLink16(std::string_view csv, std::uint32_t 
             !std::isfinite(ppli.motion.speed_knots)) {
             return out;
         }
+        const auto oct15 = l16Tn19ToOctal15(ppli.track_number);
+        if (!oct15.has_value()) {
+            return out;
+        }
         out.kind = DecodedLink16::Kind::Ppli;
-        out.ppli.tn_octal = formatOctal5(static_cast<std::uint32_t>(ppli.track_number));
+        out.ppli.tn_octal = formatOctal5(*oct15);
         out.ppli.platform = kPlatFighter;
         out.ppli.lat_deg = ppli.motion.latitude_deg;
         out.ppli.lon_deg = ppli.motion.longitude_deg;
@@ -832,13 +866,23 @@ DecodedLink16 DcsCodecAdapter::decodeLink16(std::string_view csv, std::uint32_t 
         out.ppli.speed_kt = ppli.motion.speed_knots;
         out.ppli.callsign = extractL16Callsign(ppli);
         out.ppli.object_id = (ppli.motion.object_id != 0u) ? ppli.motion.object_id : sender_id;
+        if (!logged_first_j16_) {
+            logged_first_j16_ = true;
+            std::ostringstream oss;
+            oss << "First live TADIL J,16 sender=" << sender_id
+                << " tn19=" << ppli.track_number
+                << " stn5=" << out.ppli.tn_octal
+                << " objId=" << out.ppli.object_id
+                << " csv=" << csv;
+            emitLog(oss.str());
+        }
         return out;
     }
 
     if (kind == 91) {
         assignEdString(scratch_arg0_, "");
         assignEdString(scratch_out_, "");
-        if (TADIL_J::msgPacker::unpackFreeText(scratch_arg0_) < 0) {
+        if (TADIL_J::msgPacker::unpackFreeText(scratch_arg0_) <= 0) {
             return out;
         }
         const auto ext = TADIL_J::parseExtensionMessage(scratch_arg0_, scratch_out_);
@@ -858,18 +902,40 @@ DecodedLink16 DcsCodecAdapter::decodeLink16(std::string_view csv, std::uint32_t 
             !std::isfinite(data.motion.speed_knots)) {
             return out;
         }
+        std::uint64_t raw_tn = 0u;
+        std::int32_t raw_ident = 0;
+        std::int32_t raw_spec = 0;
+        std::memcpy(&raw_tn, data.trailing, sizeof(raw_tn));
+        std::memcpy(&raw_ident, data.trailing + 8u, sizeof(raw_ident));
+        std::memcpy(&raw_spec, data.trailing + 20u, sizeof(raw_spec));
+
         out.kind = DecodedLink16::Kind::AirTrack;
         out.track.is_j91_fighter_donor = true;
         out.track.has_j91_fields = true;
         out.track.j91_fields = values;
-        out.track.identity = kIdentUnknown;
-        out.track.platform = kPlatUnknown;
+        if (const auto oct15 = l16Tn19ToOctal15(raw_tn); oct15.has_value()) {
+            out.track.track_tn_octal = formatOctal5(*oct15);
+        }
+        out.track.identity = (raw_ident >= kIdentUnknown && raw_ident <= kIdentHostile)
+                                 ? raw_ident
+                                 : kIdentUnknown;
+        out.track.air_specific_type = (raw_spec > 0 && raw_spec != 4093) ? raw_spec : 0;
+        out.track.platform = mapAirSpecificTypeToSadlPlatform(out.track.air_specific_type);
         out.track.lat_deg = data.motion.latitude_deg;
         out.track.lon_deg = data.motion.longitude_deg;
         out.track.alt_ft = data.motion.altitude_ft;
         out.track.course_deg = data.motion.course_deg;
         out.track.speed_kt = data.motion.speed_knots;
         out.track.object_id = data.motion.object_id;
+        if (!logged_first_j91_) {
+            logged_first_j91_ = true;
+            std::ostringstream oss;
+            oss << "First live TADIL J,91 sender=" << sender_id
+                << " tn=" << raw_tn << " ident=" << raw_ident
+                << " spec=" << raw_spec << " objId=" << data.motion.object_id
+                << " csv=" << csv;
+            emitLog(oss.str());
+        }
         return out;
     }
 
@@ -901,7 +967,7 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
         double alt = 0.0;
         double crs = 0.0;
         double spd = 0.0;
-        if (!parseOctal(src, 4u).has_value() ||
+        if (!isValidSadlId(src) ||
             !parseDoubleCol(cols, j2_2_map_.lat, lat) ||
             !parseDoubleCol(cols, j2_2_map_.lon, lon) ||
             !parseDoubleCol(cols, j2_2_map_.alt, alt) ||
@@ -921,6 +987,12 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
         out.air_ppli.speed_kt = spd;
         out.air_ppli.callsign = sanitizeCallsign(getCol(cols, j2_2_map_.callsign));
         out.air_ppli.object_id = sender_id;
+        if (!logged_first_sadl_j2_2_) {
+            logged_first_sadl_j2_2_ = true;
+            std::ostringstream oss;
+            oss << "First live J2.2 sender=" << sender_id << " csv=" << csv;
+            emitLog(oss.str());
+        }
         return out;
     }
 
@@ -932,8 +1004,8 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
         double alt = 0.0;
         double crs = 0.0;
         double spd = 0.0;
-        if (!parseOctal(src, 4u).has_value() ||
-            !parseOctal(trk, 4u).has_value() ||
+        if (!isValidSadlId(src) ||
+            !isValidSadlId(trk) ||
             !parseDoubleCol(cols, j3_2_map_.lat, lat) ||
             !parseDoubleCol(cols, j3_2_map_.lon, lon) ||
             !parseDoubleCol(cols, j3_2_map_.alt, alt) ||
@@ -965,7 +1037,7 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
         double alt = 0.0;
         double crs = 0.0;
         double spd = 0.0;
-        if (!parseOctal(src, 4u).has_value() ||
+        if (!isValidSadlId(src) ||
             !parseDoubleCol(cols, k05_01_map_.lat, lat) ||
             !parseDoubleCol(cols, k05_01_map_.lon, lon) ||
             !parseDoubleCol(cols, k05_01_map_.alt, alt) ||
@@ -985,6 +1057,12 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
         out.ground_marker.alt_ft = alt;
         out.ground_marker.course_deg = crs;
         out.ground_marker.speed_kt = spd;
+        if (!logged_first_sadl_k05_01_) {
+            logged_first_sadl_k05_01_ = true;
+            std::ostringstream oss;
+            oss << "First live K05.01 sender=" << sender_id << " csv=" << csv;
+            emitLog(oss.str());
+        }
         return out;
     }
 
@@ -993,7 +1071,7 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
         double lat = 0.0;
         double lon = 0.0;
         double alt = 0.0;
-        if (!parseOctal(src, 4u).has_value() ||
+        if (!isValidSadlId(src) ||
             !parseDoubleCol(cols, j12_6_map_.lat, lat) ||
             !parseDoubleCol(cols, j12_6_map_.lon, lon) ||
             !parseDoubleCol(cols, j12_6_map_.alt, alt)) {
@@ -1006,6 +1084,12 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
         out.ground_marker.lat_deg = lat;
         out.ground_marker.lon_deg = lon;
         out.ground_marker.alt_ft = alt;
+        if (!logged_first_sadl_j12_6_) {
+            logged_first_sadl_j12_6_ = true;
+            std::ostringstream oss;
+            oss << "First live J12.6 sender=" << sender_id << " csv=" << csv;
+            emitLog(oss.str());
+        }
         return out;
     }
 
@@ -1018,7 +1102,7 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
         double lat = 0.0;
         double lon = 0.0;
         double alt = 0.0;
-        if (!parseOctal(src, 4u).has_value() ||
+        if (!isValidSadlId(src) ||
             !parseDoubleCol(cols, map.lat, lat) ||
             !parseDoubleCol(cols, map.lon, lon) ||
             !parseDoubleCol(cols, map.alt, alt)) {
@@ -1027,7 +1111,7 @@ DecodedSadl DcsCodecAdapter::decodeSadl(std::string_view csv, std::uint32_t send
         std::string trk_tn;
         if (map.track_tn > 0) {
             const std::string_view trk = getCol(cols, map.track_tn);
-            if (parseOctal(trk, 4u).has_value()) {
+            if (isValidSadlId(trk)) {
                 trk_tn = std::string(trk);
             }
         }
@@ -1059,7 +1143,7 @@ std::string DcsCodecAdapter::encodeSadlAirPpli(const AirPpli& ppli) {
     assignEdString(scratch_out_, "");
     if (SADL_msgsPacker::packAirPPLI(
             scratch_arg0_, ppli.platform, ppli.alt_ft, ppli.lat_deg, ppli.lon_deg,
-            ppli.course_deg, ppli.speed_kt, scratch_arg1_, scratch_out_) < 0) {
+            ppli.course_deg, ppli.speed_kt, scratch_arg1_, scratch_out_) <= 0) {
         return {};
     }
     return edToStd(scratch_out_);
@@ -1074,7 +1158,7 @@ std::string DcsCodecAdapter::encodeSadlGroundPpli(const GroundMarker& marker) {
     assignEdString(scratch_out_, "");
     if (SADL_msgsPacker::packGroundPPLI(
             scratch_arg0_, marker.platform, marker.alt_ft, marker.lat_deg, marker.lon_deg,
-            marker.course_deg, marker.speed_kt, scratch_out_) < 0) {
+            marker.course_deg, marker.speed_kt, scratch_out_) <= 0) {
         return {};
     }
     return edToStd(scratch_out_);
@@ -1087,13 +1171,15 @@ std::string DcsCodecAdapter::encodeSadlAirTrack(const AirTrack& trk) {
         !parseOctal(trk.track_tn_octal, 4u).has_value()) {
         return {};
     }
+    const int spec_type =
+        (trk.air_specific_type > 0 && trk.air_specific_type != 4093) ? trk.air_specific_type : 0;
     assignEdString(scratch_arg0_, trk.sender_tn_octal);
     assignEdString(scratch_arg1_, trk.track_tn_octal);
     assignEdString(scratch_out_, "");
     if (SADL_msgsPacker::packAirTrack(
-            scratch_arg0_, scratch_arg1_, trk.identity, trk.platform, 1,
+            scratch_arg0_, scratch_arg1_, trk.platform, spec_type, trk.identity,
             trk.alt_ft, trk.lat_deg, trk.lon_deg,
-            trk.course_deg, trk.speed_kt, scratch_out_) < 0) {
+            trk.course_deg, trk.speed_kt, scratch_out_) <= 0) {
         return {};
     }
     return edToStd(scratch_out_);
@@ -1107,7 +1193,7 @@ std::string DcsCodecAdapter::encodeSadlMiniSpi(const MiniSpi& spi) {
     assignEdString(scratch_arg0_, spi.fighter_sadl_tn_octal4);
     assignEdString(scratch_out_, "");
     if (SADL_msgsPacker::packMiniSPI(
-            scratch_arg0_, 1, 1, 0, 0, spi.lat_deg, spi.lon_deg, spi.alt_ft, scratch_out_) < 0) {
+            scratch_arg0_, 1, 1, 0, 0, spi.lat_deg, spi.lon_deg, spi.alt_ft, scratch_out_) <= 0) {
         return {};
     }
     return edToStd(scratch_out_);
@@ -1130,10 +1216,10 @@ std::string DcsCodecAdapter::encodeL16AirPpli(const AirPpli& ppli) {
     data.motion.speed_knots = ppli.speed_kt;
     data.motion.object_id = ppli.object_id;
     populateL16Callsign(data, ppli.callsign);
-    data.track_number = static_cast<std::uint64_t>(*stn);
+    data.track_number = static_cast<std::uint64_t>(octal15ToL16Tn19(*stn));
 
     assignEdString(scratch_out_, "");
-    if (TADIL_J::msgPacker::packAirPPLI(data, scratch_out_) < 0) {
+    if (TADIL_J::msgPacker::packAirPPLI(data, scratch_out_) <= 0) {
         return {};
     }
     return edToStd(scratch_out_);

@@ -70,6 +70,50 @@ std::string formatOctal5(std::uint32_t val) {
     return formatOctalFixed(val, 5u);
 }
 
+std::uint32_t octal15ToL16Tn19(std::uint32_t octal15) noexcept {
+    const std::uint32_t d0 = (octal15 >> 12) & 07u;
+    const std::uint32_t d1 = (octal15 >> 9) & 07u;
+    const std::uint32_t low9 = octal15 & 0777u;
+    return (d0 << 14) | (d1 << 9) | low9;
+}
+
+std::optional<std::uint32_t> l16Tn19ToOctal15(std::uint64_t tn19) noexcept {
+    if (tn19 == 0ull || tn19 > 0x7FFFFull) {
+        return std::nullopt;
+    }
+    const std::uint32_t val19 = static_cast<std::uint32_t>(tn19);
+    const std::uint32_t d0 = (val19 >> 14) & 0x1Fu;
+    const std::uint32_t d1 = (val19 >> 9) & 0x1Fu;
+    const std::uint32_t low9 = val19 & 0x1FFu;
+    if (d0 <= 7u && d1 <= 7u) {
+        const std::uint32_t val = (d0 << 12) | (d1 << 9) | low9;
+        return val != 0u ? std::optional<std::uint32_t>(val) : std::nullopt;
+    }
+    const std::uint32_t folded_d0 = 1u + (((d0 * 7u) ^ d1) % 3u);
+    const std::uint32_t folded_d1 = (d1 + d0) & 07u;
+    return (folded_d0 << 12) | (folded_d1 << 9) | low9;
+}
+
+bool isValidSadlId(std::string_view text) noexcept {
+    if (text.empty() || text.size() > 8u) {
+        return false;
+    }
+    bool any_nonzero = false;
+    for (char ch : text) {
+        const bool is_digit = (ch >= '0' && ch <= '9');
+        const bool is_upper = (ch >= 'A' && ch <= 'Z');
+        const bool is_lower = (ch >= 'a' && ch <= 'z');
+        const bool is_sep = (ch == '_' || ch == '-');
+        if (!is_digit && !is_upper && !is_lower && !is_sep) {
+            return false;
+        }
+        if (ch != '0') {
+            any_nonzero = true;
+        }
+    }
+    return any_nonzero;
+}
+
 std::optional<std::uint32_t> bridgeOwnshipSadlTn(std::size_t slot) noexcept {
     if (slot >= kMaxBridgeSlots) {
         return std::nullopt;

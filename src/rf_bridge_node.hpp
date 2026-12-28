@@ -46,6 +46,7 @@ public:
     void onMissionStart(bool is_multiplayer);
     void onMissionStop();
     std::size_t syncBacnUnits(const std::vector<TaggedBacnUnit>& units);
+    void syncMissionEntities(const std::vector<EntityInfo>& entities);
     void runOneTimeSpFallbackScan();
     void step();
     void configure(const BridgeConfig& cfg);
@@ -223,9 +224,13 @@ private:
     double last_step_time_ = 0.0;
     bool has_model_time_ = false;
     double current_model_time_ = 0.0;
+    bool has_last_stats_log_ = false;
+    double last_stats_log_time_ = 0.0;
+    BridgeStats last_logged_stats_{};
 
     std::uint32_t slot_used_mask_ = 0u;
     std::unordered_map<ObjectID, BridgeNode> nodes_;
+    std::unordered_map<ObjectID, EntityInfo> mission_entities_;
     std::unordered_map<ObjectID, CachedEntity> entity_cache_;
     std::deque<CapturedFrame> captured_rx_;
     std::deque<CapturedFrame> captured_tx_;

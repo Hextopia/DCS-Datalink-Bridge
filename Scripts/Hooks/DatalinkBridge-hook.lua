@@ -4,20 +4,20 @@
 
 local CONFIG = {
     tag_token = "BACN",
-    step_interval_sec = 0.5,
+    step_interval_sec = 0.25,
     track_expiry_sec = 30.0,
     mini_spi_expiry_sec = 6.0,
-    heartbeat_cadence_sec = 10.0,
-    ppli_cadence_sec = 6.0,
-    air_contact_cadence_sec = 3.0,
-    mini_spi_cadence_sec = 2.0,
-    status_cadence_sec = 30.0,
-    hostile_ground_cadence_sec = 4.0,
-    friendly_ground_cadence_sec = 10.0,
+    heartbeat_cadence_sec = 5.0,
+    ppli_cadence_sec = 1.5,
+    air_contact_cadence_sec = 1.5,
+    mini_spi_cadence_sec = 1.0,
+    status_cadence_sec = 15.0,
+    hostile_ground_cadence_sec = 2.0,
+    friendly_ground_cadence_sec = 5.0,
     max_friendly_ground_groups = 16,
     max_air_tracks = 24,
-    max_tx_msgs_per_sec = 8,
-    max_tx_burst_per_tick = 4,
+    max_tx_msgs_per_sec = 24,
+    max_tx_burst_per_tick = 8,
     allow_human_relay = false,
     allow_unsafe_mp_fallback = false,
     mp_mail_fallback = "auto",
@@ -138,7 +138,8 @@ local function build_install_script(tag_token)
         "  end",
         "  local TAG = string.upper(" .. escaped_tag .. ")",
         "  if TAG == '' then TAG = 'BACN' end",
-        "  local state = { units = {}, dirty = true, handler = nil }",
+        "  local state = { units = {}, dirty = true, entities = {}, entities_dirty = true, handler = nil }",
+        "  local AWACS_TYPES = { ['E-3A'] = true, ['E-2C'] = true, ['A-50'] = true, ['KJ-2000'] = true }",
         "  local function matches_tag(name)",
         "    if type(name) ~= 'string' then return false end",
         "    return string.find(string.upper(name), TAG, 1, true) ~= nil",
@@ -191,6 +192,54 @@ local function build_install_script(tag_token)
         "    end",
         "    return oid, u, coal",
         "  end",
+        "  local function inspect_entity(u)",
+        "    if not u then return nil end",
+        "    local ok_ex, exists = pcall(function() return u:isExist() end)",
+        "    if not ok_ex or not exists then return nil end",
+        "    if Object and Object.Category and Object.Category.UNIT and u.getCategory then",
+        "      local ok_cat, cat = pcall(function() return u:getCategory() end)",
+        "      if not ok_cat or cat ~= Object.Category.UNIT then return nil end",
+        "    end",
+        "    if u.isActive then",
+        "      local ok_act, active = pcall(function() return u:isActive() end)",
+        "      if ok_act and active == false then return nil end",
+        "    end",
+        "    local ok_coal, coal = pcall(function() return u:getCoalition() end)",
+        "    if not ok_coal or (coal ~= 1 and coal ~= 2) then return nil end",
+        "    local ok_life, life = pcall(function() return u:getLife() end)",
+        "    if not ok_life or type(life) ~= 'number' or life <= 0 then return nil end",
+        "    local oid = get_object_id(u)",
+        "    if not oid then return nil end",
+        "    local grp_id = oid",
+        "    local is_air = false",
+        "    local ok_grp, grp = pcall(function() return u:getGroup() end)",
+        "    if ok_grp and grp then",
+        "      local ok_gid, gid = pcall(function() return grp:getID() end)",
+        "      if ok_gid and type(gid) == 'number' and gid > 0 then grp_id = gid end",
+        "      if Group and Group.Category and grp.getCategory then",
+        "        local ok_gc, gcat = pcall(function() return grp:getCategory() end)",
+        "        if ok_gc and (gcat == Group.Category.AIRPLANE or gcat == Group.Category.HELICOPTER) then",
+        "          is_air = true",
+        "        end",
+        "      end",
+        "    end",
+        "    if not is_air and u.inAir then",
+        "      local ok_air, in_air = pcall(function() return u:inAir() end)",
+        "      if ok_air and in_air == true then is_air = true end",
+        "    end",
+        "    local is_awacs = false",
+        "    if u.hasAttribute then",
+        "      local ok_attr, has_awacs = pcall(function() return u:hasAttribute('AWACS') end)",
+        "      if ok_attr and has_awacs == true then is_awacs = true end",
+        "    end",
+        "    if not is_awacs and u.getTypeName then",
+        "      local ok_tn, tname = pcall(function() return u:getTypeName() end)",
+        "      if ok_tn and type(tname) == 'string' and AWACS_TYPES[tname] == true then",
+        "        is_awacs = true",
+        "      end",
+        "    end",
+        "    return oid, coal, grp_id, is_air, is_awacs",
+        "  end",
         "  local function scan_coalition_once(coal)",
         "    if not coalition or type(coalition.getGroups) ~= 'function' then return end",
         "    local ok_grps, groups = pcall(coalition.getGroups, coal)",
@@ -201,7 +250,12 @@ local function build_install_script(tag_token)
         "        local ok_units, units = pcall(function() return grp:getUnits() end)",
         "        if ok_units and type(units) == 'table' then",
         "          for j = 1, #units do",
-        "            local oid, u, unit_coal = inspect_unit(units[j])",
+        "            local u_obj = units[j]",
+        "            local e_oid, e_coal, e_gid, e_air, e_awacs = inspect_entity(u_obj)",
+        "            if e_oid then",
+        "              state.entities[e_oid] = { unit = u_obj, coalition = e_coal, group_id = e_gid, is_air = e_air, is_awacs = e_awacs }",
+        "            end",
+        "            local oid, u, unit_coal = inspect_unit(u_obj)",
         "            if oid then",
         "              state.units[oid] = { unit = u, coalition = unit_coal }",
         "            end",
@@ -222,6 +276,11 @@ local function build_install_script(tag_token)
         "    if eid == nil then return end",
         "    local init = event.initiator",
         "    if ev_birth ~= nil and eid == ev_birth then",
+        "      local e_oid, e_coal, e_gid, e_air, e_awacs = inspect_entity(init)",
+        "      if e_oid then",
+        "        state.entities[e_oid] = { unit = init, coalition = e_coal, group_id = e_gid, is_air = e_air, is_awacs = e_awacs }",
+        "        state.entities_dirty = true",
+        "      end",
         "      local oid, u, unit_coal = inspect_unit(init)",
         "      if oid then",
         "        state.units[oid] = { unit = u, coalition = unit_coal }",
@@ -233,11 +292,28 @@ local function build_install_script(tag_token)
         "          state.dirty = true",
         "        end",
         "      end",
-        "    elseif (ev_dead ~= nil and eid == ev_dead) or (ev_crash ~= nil and eid == ev_crash) or (ev_lost ~= nil and eid == ev_lost) or (ev_enter ~= nil and eid == ev_enter) then",
+        "    elseif ev_enter ~= nil and eid == ev_enter then",
+        "      local e_oid, e_coal, e_gid, e_air, e_awacs = inspect_entity(init)",
+        "      if e_oid then",
+        "        state.entities[e_oid] = { unit = init, coalition = e_coal, group_id = e_gid, is_air = e_air, is_awacs = e_awacs }",
+        "        state.entities_dirty = true",
+        "      end",
         "      local raw_oid = get_object_id(init)",
         "      if raw_oid and state.units[raw_oid] then",
         "        state.units[raw_oid] = nil",
         "        state.dirty = true",
+        "      end",
+        "    elseif (ev_dead ~= nil and eid == ev_dead) or (ev_crash ~= nil and eid == ev_crash) or (ev_lost ~= nil and eid == ev_lost) then",
+        "      local raw_oid = get_object_id(init)",
+        "      if raw_oid then",
+        "        if state.units[raw_oid] then",
+        "          state.units[raw_oid] = nil",
+        "          state.dirty = true",
+        "        end",
+        "        if state.entities[raw_oid] then",
+        "          state.entities[raw_oid] = nil",
+        "          state.entities_dirty = true",
+        "        end",
         "      end",
         "    end",
         "  end",
@@ -295,6 +371,45 @@ local POLL_MISSION_SCRIPT = table.concat({
     "end",
 }, "\n")
 
+local POLL_ENTITIES_SCRIPT = table.concat({
+    "do",
+    "  local state = _G.__dcsDatalinkBridgeState",
+    "  if type(state) ~= 'table' or type(state.entities) ~= 'table' then",
+    "    return '__MISSING__'",
+    "  end",
+    "  if not state.entities_dirty then",
+    "    return '__CLEAN__'",
+    "  end",
+    "  state.entities_dirty = false",
+    "  local out = {}",
+    "  local stale = {}",
+    "  for oid, entry in pairs(state.entities) do",
+    "    local u = entry and entry.unit",
+    "    local coal = entry and entry.coalition",
+    "    local keep = false",
+    "    if u and (coal == 1 or coal == 2) then",
+    "      local ok_ex, exists = pcall(function() return u:isExist() end)",
+    "      local ok_life, life = pcall(function() return u:getLife() end)",
+    "      if ok_ex and exists and ok_life and type(life) == 'number' and life > 0 then",
+    "        local gid = entry.group_id or oid",
+    "        local is_air = entry.is_air and 1 or 0",
+    "        local is_awacs = entry.is_awacs and 1 or 0",
+    "        out[#out + 1] = string.format('%.0f,%d,%.0f,%d,%d', oid, coal, gid, is_air, is_awacs)",
+    "        keep = true",
+    "      end",
+    "    end",
+    "    if not keep then",
+    "      stale[#stale + 1] = oid",
+    "    end",
+    "  end",
+    "  for i = 1, #stale do",
+    "    state.entities[stale[i]] = nil",
+    "  end",
+    "  if #out == 0 then return '__EMPTY__' end",
+    "  return table.concat(out, ';')",
+    "end",
+}, "\n")
+
 local CLEANUP_MISSION_SCRIPT = table.concat({
     "do",
     "  local prev = _G.__dcsDatalinkBridgeState",
@@ -307,7 +422,40 @@ local CLEANUP_MISSION_SCRIPT = table.concat({
 }, "\n")
 
 local POLL_MISSION_WRAPPED = wrap_sse_for_mission(POLL_MISSION_SCRIPT, nil, false)
+local POLL_ENTITIES_WRAPPED = wrap_sse_for_mission(POLL_ENTITIES_SCRIPT, nil, false)
 local CLEANUP_MISSION_WRAPPED = wrap_sse_for_mission(CLEANUP_MISSION_SCRIPT, nil, false)
+
+local function parse_entities_csv(payload)
+    local entities = {}
+    if type(payload) ~= "string" or payload == "" then
+        return entities
+    end
+
+    for entry in string.gmatch(payload, "[^;]+") do
+        local id_s, coal_s, gid_s, air_s, awacs_s = string.match(
+            entry,
+            "^(%d+),(%d+),(%d+),(%d+),(%d+)$"
+        )
+        if id_s and coal_s and gid_s and air_s and awacs_s then
+            local id = tonumber(id_s)
+            local coal = tonumber(coal_s)
+            local gid = tonumber(gid_s)
+            local is_air = (tonumber(air_s) == 1)
+            local is_awacs = (tonumber(awacs_s) == 1)
+            if id and id > 0 and (coal == 1 or coal == 2) then
+                entities[#entities + 1] = {
+                    id = id,
+                    coalition = coal,
+                    group_id = (gid and gid > 0) and gid or id,
+                    is_air = is_air,
+                    is_awacs = is_awacs,
+                }
+            end
+        end
+    end
+
+    return entities
+end
 
 local function parse_bacn_csv(payload)
     local units = {}
@@ -474,6 +622,31 @@ local function poll_and_sync_bacn_units(now)
     sync_cached_bacn_units(now)
 end
 
+local function poll_and_sync_mission_entities()
+    if not mission_hook_ok or type(DatalinkBridge.sync_mission_entities) ~= "function" then
+        return
+    end
+    if type(net) ~= "table" or type(net.dostring_in) ~= "function" then
+        return
+    end
+
+    local state_name = (sse_transport == "scripting") and "scripting" or "mission"
+    local script = (sse_transport == "scripting") and POLL_ENTITIES_SCRIPT or POLL_ENTITIES_WRAPPED
+    local ok, res, status = pcall(net.dostring_in, state_name, script)
+    if not ok or status == false or type(res) ~= "string" then
+        return
+    end
+    if res == "__CLEAN__" or res == "__MISSING__" or is_bridge_error_sentinel(res) then
+        return
+    end
+    local entities = (res == "__EMPTY__") and {} or parse_entities_csv(res)
+    local sync_ok, sync_err = pcall(DatalinkBridge.sync_mission_entities, entities)
+    flush_bridge_logs()
+    if not sync_ok then
+        log_warn("sync_mission_entities error: " .. tostring(sync_err))
+    end
+end
+
 local function install_mission_hook(now)
     mission_handler_installed = false
     install_attempts = install_attempts + 1
@@ -500,6 +673,7 @@ local function install_mission_hook(now)
         end
         log_info("Mission event hook installed via " .. via .. " (attempt " .. tostring(install_attempts) .. ")")
         poll_and_sync_bacn_units(now)
+        poll_and_sync_mission_entities()
         return
     end
 
@@ -521,6 +695,7 @@ local function install_mission_hook(now)
             install_retry_pending = false
             log_info("Mission event hook installed via scripting (attempt " .. tostring(install_attempts) .. ")")
             poll_and_sync_bacn_units(now)
+            poll_and_sync_mission_entities()
             return
         end
         reason = "mission=" .. raw_reason .. "; scripting=" .. tostring(res2)
@@ -593,6 +768,7 @@ function callbacks.onSimulationFrame()
     if mission_hook_ok and (last_poll_time < 0.0 or now < last_poll_time or (now - last_poll_time) >= POLL_INTERVAL_SEC) then
         last_poll_time = now
         poll_and_sync_bacn_units(now)
+        poll_and_sync_mission_entities()
     end
 
     if needs_retry_sync and last_bacn_units and #last_bacn_units > 0

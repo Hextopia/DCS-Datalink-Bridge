@@ -66,7 +66,13 @@ private:
     HMODULE cached_edcore_ = nullptr;
     HMODULE cached_wradio_ = nullptr;
     bool self_test_passed_ = false;
+    bool logged_first_j16_ = false;
     bool logged_first_j23_ = false;
+    bool logged_first_j60_ = false;
+    bool logged_first_j91_ = false;
+    bool logged_first_sadl_j2_2_ = false;
+    bool logged_first_sadl_k05_01_ = false;
+    bool logged_first_sadl_j12_6_ = false;
 
     SadlFieldMap j2_2_map_{};
     SadlFieldMap j3_2_map_{};

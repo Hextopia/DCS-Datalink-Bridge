@@ -13,6 +13,9 @@ namespace dcs_bridge {
 std::optional<std::uint32_t> parseOctal(std::string_view text, std::size_t expected_digits) noexcept;
 std::string formatOctal4(std::uint32_t val);
 std::string formatOctal5(std::uint32_t val);
+std::uint32_t octal15ToL16Tn19(std::uint32_t octal15) noexcept;
+std::optional<std::uint32_t> l16Tn19ToOctal15(std::uint64_t tn19) noexcept;
+bool isValidSadlId(std::string_view text) noexcept;
 std::optional<std::uint32_t> bridgeOwnshipSadlTn(std::size_t slot) noexcept;
 std::optional<std::uint32_t> bridgeOwnshipL16Stn(std::size_t slot) noexcept;
 

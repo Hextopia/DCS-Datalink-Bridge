@@ -52,7 +52,25 @@ constexpr double kRxSensitivityVm = 2.5e-6;
 constexpr double kTxPowerW = 100.0;
 
 constexpr double kAttachHalfExtentM = 25.0;
-constexpr double kSenderHalfExtentM = 50.0;
+constexpr double kSenderHalfExtentM = 500.0;
+constexpr double kStatsLogIntervalSec = 30.0;
+
+bool statsChanged(const BridgeStats& a, const BridgeStats& b) noexcept {
+    return a.active_nodes != b.active_nodes ||
+           a.rx_l16 != b.rx_l16 ||
+           a.rx_sadl != b.rx_sadl ||
+           a.tx_l16 != b.tx_l16 ||
+           a.tx_sadl != b.tx_sadl ||
+           a.dropped_coalition != b.dropped_coalition ||
+           a.dropped_neutral != b.dropped_neutral ||
+           a.dropped_echo != b.dropped_echo ||
+           a.dropped_malformed_j91 != b.dropped_malformed_j91 ||
+           a.dropped_friendly_track != b.dropped_friendly_track ||
+           a.dropped_group_cap != b.dropped_group_cap ||
+           a.dropped_air_track_cap != b.dropped_air_track_cap ||
+           a.dropped_tx_budget != b.dropped_tx_budget ||
+           a.dropped_dead_unit != b.dropped_dead_unit;
+}
 constexpr double kRadToDeg = 57.295779513082320876;
 constexpr double kMsToKnots = 1.9438444924406047;
 constexpr double kMetersToFeet = 3.280839895013123;
@@ -331,6 +349,9 @@ void DcsBridgeRuntime::onMissionStart(bool is_multiplayer) {
     last_step_time_ = 0.0;
     has_model_time_ = false;
     current_model_time_ = 0.0;
+    has_last_stats_log_ = false;
+    last_stats_log_time_ = 0.0;
+    last_logged_stats_ = BridgeStats{};
     codec_ready_ = false;
 
     if (!refreshBindings()) {
@@ -350,6 +371,7 @@ void DcsBridgeRuntime::onMissionStart(bool is_multiplayer) {
 
 void DcsBridgeRuntime::onMissionStop() {
     detachAllNodes();
+    mission_entities_.clear();
     entity_cache_.clear();
     clearCapturedFrames();
     core_.reset();
@@ -359,6 +381,9 @@ void DcsBridgeRuntime::onMissionStop() {
     last_step_time_ = 0.0;
     has_model_time_ = false;
     current_model_time_ = 0.0;
+    has_last_stats_log_ = false;
+    last_stats_log_time_ = 0.0;
+    last_logged_stats_ = BridgeStats{};
     slot_used_mask_ = 0u;
 }
 
@@ -370,6 +395,8 @@ void DcsBridgeRuntime::handleModelTimeRewind(double now_sec) noexcept {
         entity_cache_.clear();
         has_last_step_time_ = false;
         last_step_time_ = now_sec;
+        has_last_stats_log_ = false;
+        last_stats_log_time_ = now_sec;
     }
     has_model_time_ = true;
     current_model_time_ = now_sec;
@@ -563,7 +590,8 @@ bool DcsBridgeRuntime::createOwnedTerminal(TerminalHandle& out, void* moving_obj
     api_.tr_set_exact_freq(out.transiver, freq_hz);
     api_.tr_set_bw(out.transiver, bandwidth_hz);
     api_.tr_set_mod(out.transiver, 0);
-    api_.tr_set_freq_sel(out.transiver, true, true);
+    // Match stock FA-18C MIDS_RT / DCS-F22: disable frequency selectivity on datalink terminals.
+    api_.tr_set_freq_sel(out.transiver, false, false);
 
     // Construct each intrusive LinkBase in-place and pass its address directly so LinkHost's
     // doubly-linked list never receives a shallow memcpy copy (Day-1: confirm callee owns/unlinks).
@@ -892,6 +920,16 @@ std::size_t DcsBridgeRuntime::syncBacnUnits(const std::vector<TaggedBacnUnit>& u
     return unattached_count;
 }
 
+void DcsBridgeRuntime::syncMissionEntities(const std::vector<EntityInfo>& entities) {
+    mission_entities_.clear();
+    mission_entities_.reserve(entities.size());
+    for (const auto& info : entities) {
+        if (info.object_id != 0u && isValidCoalition(info.coalition)) {
+            mission_entities_[info.object_id] = info;
+        }
+    }
+}
+
 void DcsBridgeRuntime::runOneTimeSpFallbackScan() {
     if (!mission_active_ || !codec_ready_ || fallback_scan_done_ || !refreshBindings()) {
         return;
@@ -992,12 +1030,37 @@ void DcsBridgeRuntime::step() {
     }
 
     core_.step(now_sec);
+
+    if (!has_last_stats_log_ || (now_sec - last_stats_log_time_) >= kStatsLogIntervalSec) {
+        const BridgeStats& s = core_.stats();
+        if (!has_last_stats_log_ || statsChanged(s, last_logged_stats_)) {
+            std::ostringstream oss;
+            oss << "Stats(nodes=" << s.active_nodes
+                << " rx_l16=" << s.rx_l16
+                << " rx_sadl=" << s.rx_sadl
+                << " tx_l16=" << s.tx_l16
+                << " tx_sadl=" << s.tx_sadl
+                << " drop_coal=" << s.dropped_coalition
+                << " drop_echo=" << s.dropped_echo
+                << " drop_frnd=" << s.dropped_friendly_track
+                << " drop_j91=" << s.dropped_malformed_j91
+                << " drop_budg=" << s.dropped_tx_budget << ")";
+            dcsLog(oss.str());
+            last_logged_stats_ = s;
+        }
+        has_last_stats_log_ = true;
+        last_stats_log_time_ = now_sec;
+    }
 }
 
 std::optional<EntityInfo> DcsBridgeRuntime::lookupSender(std::uint32_t object_id,
                                                          double lat_deg, double lon_deg) {
     if (object_id == 0u || !api_.ready()) {
         return std::nullopt;
+    }
+
+    if (const auto me = mission_entities_.find(object_id); me != mission_entities_.end()) {
+        return me->second;
     }
 
     auto cached = entity_cache_.find(object_id);
@@ -1162,6 +1225,15 @@ void DcsBridgeRuntime::handleReceive(const void* comm, TxChannel channel,
     // Update band flags after core_ calls lookupSender so newly cached senders are tagged immediately.
     if (msg.senderID != 0u) {
         auto ce = entity_cache_.find(msg.senderID);
+        if (ce == entity_cache_.end()) {
+            if (const auto me = mission_entities_.find(msg.senderID);
+                me != mission_entities_.end()) {
+                CachedEntity entry{};
+                entry.info = me->second;
+                entry.last_seen_sec = current_model_time_;
+                ce = entity_cache_.emplace(msg.senderID, entry).first;
+            }
+        }
         if (ce != entity_cache_.end()) {
             ce->second.last_seen_sec = current_model_time_;
             if (channel == TxChannel::Link16) {

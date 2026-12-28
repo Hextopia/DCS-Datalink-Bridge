@@ -79,6 +79,17 @@ void readUintField(lua_State* L, int tbl_idx, const char* key, std::uint32_t& ou
     luaPop(L, 1);
 }
 
+void readUint64Field(lua_State* L, int tbl_idx, const char* key, std::uint64_t& out) noexcept {
+    lua_getfield(L, tbl_idx, key);
+    if (lua_type(L, -1) == kLuaTNumber && lua_isnumber(L, -1)) {
+        const double v = lua_tonumber(L, -1);
+        if (std::isfinite(v) && v >= 0.0 && v <= 9007199254740992.0) {
+            out = static_cast<std::uint64_t>(v);
+        }
+    }
+    luaPop(L, 1);
+}
+
 void readBoolField(lua_State* L, int tbl_idx, const char* key, bool& out) noexcept {
     lua_getfield(L, tbl_idx, key);
     if (lua_type(L, -1) == kLuaTBoolean) {
@@ -171,6 +182,40 @@ int l_sync_bacn_units(lua_State* L) {
         return 1;
     } catch (...) {
         dcs_bridge::dcsLog("Exception caught in Lua sync_bacn_units");
+    }
+    return 0;
+}
+
+int l_sync_mission_entities(lua_State* L) {
+    try {
+        if (lua_gettop(L) < 1 || lua_type(L, 1) != kLuaTTable) {
+            return 0;
+        }
+
+        std::vector<dcs_bridge::EntityInfo> entities;
+        lua_pushnil(L);
+        while (lua_next(L, 1) != 0) {
+            if (lua_type(L, -1) == kLuaTTable) {
+                const int entry_idx = lua_gettop(L);
+                dcs_bridge::EntityInfo info{};
+                readUintField(L, entry_idx, "id", info.object_id);
+                readIntField(L, entry_idx, "coalition", info.coalition);
+                readUint64Field(L, entry_idx, "group_id", info.group_key);
+                readBoolField(L, entry_idx, "is_air", info.is_air);
+                readBoolField(L, entry_idx, "is_awacs", info.is_awacs);
+                if (info.object_id != 0u) {
+                    if (info.group_key == 0u) {
+                        info.group_key = static_cast<std::uint64_t>(info.object_id);
+                    }
+                    entities.push_back(info);
+                }
+            }
+            luaPop(L, 1);
+        }
+
+        g_runtime.syncMissionEntities(entities);
+    } catch (...) {
+        dcs_bridge::dcsLog("Exception caught in Lua sync_mission_entities");
     }
     return 0;
 }
@@ -465,10 +510,11 @@ void registerFn(lua_State* L, const char* name, lua_CFunction fn) {
 
 extern "C" __declspec(dllexport) int luaopen_DatalinkBridge(lua_State* L) {
     dcs::pinCurrentModule(reinterpret_cast<const void*>(&luaopen_DatalinkBridge));
-    lua_createtable(L, 0, 12);
+    lua_createtable(L, 0, 13);
     registerFn(L, "on_mission_start", &l_on_mission_start);
     registerFn(L, "on_mission_stop", &l_on_mission_stop);
     registerFn(L, "sync_bacn_units", &l_sync_bacn_units);
+    registerFn(L, "sync_mission_entities", &l_sync_mission_entities);
     registerFn(L, "notify_mission_hook_unavailable", &l_notify_mission_hook_unavailable);
     registerFn(L, "step", &l_step);
     registerFn(L, "configure", &l_configure);

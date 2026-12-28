@@ -72,6 +72,7 @@ private:
         AirTrack track;
         double last_seen_sec = 0.0;
         std::optional<double> last_tx_sec;
+        bool from_awacs = false;
     };
 
     struct MiniSpiEntry {
@@ -111,13 +112,14 @@ private:
         std::unordered_set<std::uint32_t> native_sadl_tns;
         std::unordered_map<std::uint32_t, std::uint32_t> fallback_sender_sadl_tns;
         std::unordered_map<std::uint32_t, std::uint32_t> fallback_track_sadl_tns;
+        std::unordered_map<std::string, std::uint32_t> non_octal_sadl_tns;
         std::uint32_t next_fallback_sadl_tn = 06777u;
+        std::uint32_t next_non_octal_sadl_tn = 03001u;
     };
 
     struct NodeState {
         NodeDescriptor desc;
         bool is_awacs = false;
-        bool checked_self_awacs = false;
         std::optional<double> last_heartbeat_tx_sec;
         double tokens = 0.0;
         std::optional<double> last_token_refill_sec;
