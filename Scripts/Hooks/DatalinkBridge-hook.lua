@@ -32,6 +32,8 @@ local CONFIG = {
 local POLL_INTERVAL_SEC = 0.5
 local RETRY_SYNC_INTERVAL_SEC = 2.0
 local STEP_ERR_LOG_INTERVAL_SEC = 5.0
+local INSTALL_RETRY_INTERVAL_SEC = 1.0
+local MAX_INSTALL_ATTEMPTS = 6
 local DLL_RELATIVE_PATH = "Mods\\tech\\DCS_Datalink_Bridge\\bin\\DatalinkBridge.dll"
 local LOG_PREFIX = "[DatalinkBridge-hook] "
 
@@ -87,6 +89,43 @@ local function escape_lua_string(s)
     s = string.gsub(s, "\n", "\\n")
     s = string.gsub(s, "%z", "\\000")
     return '"' .. s .. '"'
+end
+
+-- DCS 2.9 net.dostring_in("mission", ...) executes in the Mission Trigger/Action state,
+-- where world/coalition are nil. Bridge into the Mission Scripting Environment (SSE) via
+-- a_do_script() when available, while keeping direct execution when world is already present.
+local function wrap_sse_for_mission(sse_code, direct_guard, include_via)
+    local guard = direct_guard or "type(world) == 'table' and type(world.addEventHandler) == 'function'"
+    local quoted = escape_lua_string(sse_code)
+    local direct_via = include_via and "    if res == 'OK' then return 'OK|direct' end" or ""
+    local ado_via = include_via and "    if res == 'OK' then return 'OK|a_do_script' end" or ""
+    local lines = {
+        "do",
+        "  local code = " .. quoted,
+        "  if " .. guard .. " then",
+        "    local fn, err = loadstring(code, '@dcs_dl_sse')",
+        "    if not fn then return '__LOAD_ERR__:' .. tostring(err) end",
+        "    local ok, res = pcall(fn)",
+        "    if not ok then return '__SSE_ERR__:' .. tostring(res) end",
+    }
+    if direct_via ~= "" then
+        lines[#lines + 1] = direct_via
+    end
+    lines[#lines + 1] = "    if res == nil then return '' end"
+    lines[#lines + 1] = "    return tostring(res)"
+    lines[#lines + 1] = "  end"
+    lines[#lines + 1] = "  if type(a_do_script) == 'function' then"
+    lines[#lines + 1] = "    local ok, res = pcall(a_do_script, code)"
+    lines[#lines + 1] = "    if not ok then return '__ADO_ERR__:' .. tostring(res) end"
+    lines[#lines + 1] = "    if res == nil then return '__ADO_NIL__' end"
+    if ado_via ~= "" then
+        lines[#lines + 1] = ado_via
+    end
+    lines[#lines + 1] = "    return tostring(res)"
+    lines[#lines + 1] = "  end"
+    lines[#lines + 1] = "  return '__NO_SSE_BRIDGE__'"
+    lines[#lines + 1] = "end"
+    return table.concat(lines, "\n")
 end
 
 local function build_install_script(tag_token)
@@ -251,6 +290,7 @@ local POLL_MISSION_SCRIPT = table.concat({
     "  for i = 1, #stale do",
     "    state.units[stale[i]] = nil",
     "  end",
+    "  if #out == 0 then return '__EMPTY__' end",
     "  return table.concat(out, ';')",
     "end",
 }, "\n")
@@ -265,6 +305,9 @@ local CLEANUP_MISSION_SCRIPT = table.concat({
     "  return 'OK'",
     "end",
 }, "\n")
+
+local POLL_MISSION_WRAPPED = wrap_sse_for_mission(POLL_MISSION_SCRIPT, nil, false)
+local CLEANUP_MISSION_WRAPPED = wrap_sse_for_mission(CLEANUP_MISSION_SCRIPT, nil, false)
 
 local function parse_bacn_csv(payload)
     local units = {}
@@ -302,6 +345,11 @@ local mission_active = false
 local mission_handler_installed = false
 local mission_hook_ok = false
 local mission_hook_warned = false
+local sse_transport = nil
+local install_retry_pending = false
+local install_attempts = 0
+local last_install_attempt_time = -1.0
+local last_install_reason = nil
 local last_poll_time = -1.0
 local last_bacn_units = nil
 local needs_retry_sync = false
@@ -343,6 +391,7 @@ end
 
 local function handle_mission_hook_unavailable(reason)
     mission_hook_ok = false
+    install_retry_pending = false
     if not mission_hook_warned then
         mission_hook_warned = true
         log_warn("Mission event hook unavailable (" .. tostring(reason) .. "); notifying bridge DLL")
@@ -376,6 +425,18 @@ local function sync_cached_bacn_units(now)
     end
 end
 
+local function is_bridge_error_sentinel(s)
+    if type(s) ~= "string" then
+        return false
+    end
+    return s == "__MISSING__"
+        or s == "__ADO_NIL__"
+        or s == "__NO_SSE_BRIDGE__"
+        or string.sub(s, 1, 11) == "__ADO_ERR__"
+        or string.sub(s, 1, 11) == "__SSE_ERR__"
+        or string.sub(s, 1, 12) == "__LOAD_ERR__"
+end
+
 local function poll_and_sync_bacn_units(now)
     if not mission_hook_ok then
         return
@@ -385,7 +446,9 @@ local function poll_and_sync_bacn_units(now)
         return
     end
 
-    local ok, res, status = pcall(net.dostring_in, "mission", POLL_MISSION_SCRIPT)
+    local state_name = (sse_transport == "scripting") and "scripting" or "mission"
+    local script = (sse_transport == "scripting") and POLL_MISSION_SCRIPT or POLL_MISSION_WRAPPED
+    local ok, res, status = pcall(net.dostring_in, state_name, script)
     if not ok or status == false or type(res) ~= "string" then
         handle_mission_hook_unavailable(tostring(res))
         return
@@ -394,7 +457,16 @@ local function poll_and_sync_bacn_units(now)
         handle_mission_hook_unavailable("mission state table missing")
         return
     end
+    if is_bridge_error_sentinel(res) then
+        handle_mission_hook_unavailable(res)
+        return
+    end
     if res == "__CLEAN__" then
+        return
+    end
+    if res == "__EMPTY__" then
+        last_bacn_units = {}
+        sync_cached_bacn_units(now)
         return
     end
 
@@ -404,21 +476,64 @@ end
 
 local function install_mission_hook(now)
     mission_handler_installed = false
+    install_attempts = install_attempts + 1
+    last_install_attempt_time = now
     if type(net) ~= "table" or type(net.dostring_in) ~= "function" then
+        install_retry_pending = false
         handle_mission_hook_unavailable("net.dostring_in missing")
         return
     end
 
     local install_script = build_install_script(CONFIG.tag_token)
-    local ok, res, status = pcall(net.dostring_in, "mission", install_script)
-    if not ok or status == false or res ~= "OK" then
+    local wrapped_install = wrap_sse_for_mission(install_script, nil, true)
+    local ok, res, status = pcall(net.dostring_in, "mission", wrapped_install)
+    if ok and status ~= false and (res == "OK" or res == "OK|direct" or res == "OK|a_do_script") then
+        sse_transport = "mission"
+        mission_handler_installed = true
+        mission_hook_ok = true
+        install_retry_pending = false
+        local via = "mission"
+        if res == "OK|a_do_script" then
+            via = "mission/a_do_script"
+        elseif res == "OK|direct" then
+            via = "mission/direct"
+        end
+        log_info("Mission event hook installed via " .. via .. " (attempt " .. tostring(install_attempts) .. ")")
+        poll_and_sync_bacn_units(now)
+        return
+    end
+
+    if not ok or status == false then
+        install_retry_pending = false
         handle_mission_hook_unavailable(tostring(res))
         return
     end
 
-    mission_handler_installed = true
-    mission_hook_ok = true
-    poll_and_sync_bacn_units(now)
+    local raw_reason = tostring(res)
+    local transient = (raw_reason == "__NO_WORLD__" or raw_reason == "__NO_SSE_BRIDGE__")
+    local reason = raw_reason
+    if raw_reason == "__NO_SSE_BRIDGE__" or raw_reason == "__ADO_NIL__" or raw_reason == "__NO_WORLD__" then
+        local ok2, res2, status2 = pcall(net.dostring_in, "scripting", install_script)
+        if ok2 and status2 ~= false and res2 == "OK" then
+            sse_transport = "scripting"
+            mission_handler_installed = true
+            mission_hook_ok = true
+            install_retry_pending = false
+            log_info("Mission event hook installed via scripting (attempt " .. tostring(install_attempts) .. ")")
+            poll_and_sync_bacn_units(now)
+            return
+        end
+        reason = "mission=" .. raw_reason .. "; scripting=" .. tostring(res2)
+    end
+
+    if transient and install_attempts < MAX_INSTALL_ATTEMPTS then
+        install_retry_pending = true
+        last_install_reason = reason
+        return
+    end
+
+    install_retry_pending = false
+    handle_mission_hook_unavailable(reason)
 end
 
 local callbacks = {}
@@ -432,6 +547,11 @@ function callbacks.onSimulationStart()
     mission_handler_installed = false
     mission_hook_ok = false
     mission_hook_warned = false
+    sse_transport = nil
+    install_retry_pending = false
+    install_attempts = 0
+    last_install_attempt_time = -1.0
+    last_install_reason = nil
     last_poll_time = -1.0
     last_bacn_units = nil
     needs_retry_sync = false
@@ -464,6 +584,12 @@ function callbacks.onSimulationFrame()
     end
 
     local now = get_model_time()
+    if install_retry_pending and not mission_hook_ok and not mission_hook_warned
+       and (last_install_attempt_time < 0.0 or now < last_install_attempt_time
+            or (now - last_install_attempt_time) >= INSTALL_RETRY_INTERVAL_SEC) then
+        install_mission_hook(now)
+    end
+
     if mission_hook_ok and (last_poll_time < 0.0 or now < last_poll_time or (now - last_poll_time) >= POLL_INTERVAL_SEC) then
         last_poll_time = now
         poll_and_sync_bacn_units(now)
@@ -486,13 +612,20 @@ end
 
 function callbacks.onSimulationStop()
     if mission_handler_installed and type(net) == "table" and type(net.dostring_in) == "function" then
-        pcall(net.dostring_in, "mission", CLEANUP_MISSION_SCRIPT)
+        local state_name = (sse_transport == "scripting") and "scripting" or "mission"
+        local cleanup_script = (sse_transport == "scripting") and CLEANUP_MISSION_SCRIPT or CLEANUP_MISSION_WRAPPED
+        pcall(net.dostring_in, state_name, cleanup_script)
     end
     mission_handler_installed = false
 
     if not mission_active then
         mission_hook_ok = false
         mission_hook_warned = false
+        sse_transport = nil
+        install_retry_pending = false
+        install_attempts = 0
+        last_install_attempt_time = -1.0
+        last_install_reason = nil
         last_poll_time = -1.0
         last_bacn_units = nil
         needs_retry_sync = false
@@ -510,6 +643,11 @@ function callbacks.onSimulationStop()
     mission_active = false
     mission_hook_ok = false
     mission_hook_warned = false
+    sse_transport = nil
+    install_retry_pending = false
+    install_attempts = 0
+    last_install_attempt_time = -1.0
+    last_install_reason = nil
     last_poll_time = -1.0
     last_bacn_units = nil
     needs_retry_sync = false
