@@ -85,6 +85,36 @@ bool parseStrictUint32(std::string_view token, std::uint32_t& out_value) noexcep
     return true;
 }
 
+bool parseSignedInt64(std::string_view token, std::int64_t& out_value) noexcept {
+    if (token.empty()) {
+        return false;
+    }
+    std::int64_t parsed = 0;
+    const char* const begin = token.data();
+    const char* const end = begin + token.size();
+    const auto res = std::from_chars(begin, end, parsed);
+    if (res.ec != std::errc{} || res.ptr != end) {
+        return false;
+    }
+    out_value = parsed;
+    return true;
+}
+
+bool parseItoaUint32(std::string_view token, std::uint32_t& out_value) noexcept {
+    std::int64_t v = 0;
+    if (!parseSignedInt64(token, v)) {
+        return false;
+    }
+    if (v < static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::min()) ||
+        v > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
+        return false;
+    }
+    out_value = (v < 0)
+                    ? static_cast<std::uint32_t>(static_cast<std::int32_t>(v))
+                    : static_cast<std::uint32_t>(v);
+    return true;
+}
+
 bool parseStrictFiniteDouble(std::string_view token, double& out_value) noexcept {
     if (token.empty()) {
         return false;
@@ -296,13 +326,13 @@ std::string formatTadilJ54(const TargetSorting& sorting) {
     }
     const std::uint32_t wire_sender_stn19 = octal15ToL16Tn19(*sender_stn15);
 
-    std::uint32_t wire_target_tn19 = 0u;
+    std::int64_t wire_target_tn = -1;
     if (!sorting.target_tn_octal5.empty() && sorting.target_tn_octal5 != "00000") {
         const auto target_tn15 = parseOctal(sorting.target_tn_octal5, kTrackTnDigits);
         if (!target_tn15.has_value()) {
             return {};
         }
-        wire_target_tn19 = octal15ToL16Tn19(*target_tn15);
+        wire_target_tn = static_cast<std::int64_t>(octal15ToL16Tn19(*target_tn15));
     }
 
     const int air_spec = (sorting.environment == 1) ? sorting.specific_type : 0;
@@ -319,12 +349,12 @@ std::string formatTadilJ54(const TargetSorting& sorting) {
     const double alt_ft = normalizeSignedZero(sorting.alt_ft, 1.0);
 
     return formatCsv(
-        "TADIL J,54,%d,%d,%.6f,%.6f,%u,%.1f,%.1f,%.0f,%d,%d,%d,%d,%d,%u,%u,%u",
+        "TADIL J,54,%d,%d,%.6f,%.6f,%lld,%.1f,%.1f,%.0f,%d,%d,%d,%d,%d,%u,%u,%u",
         sorting.active ? 1 : 0,
         sorting.environment,
         lat_deg,
         lon_deg,
-        wire_target_tn19,
+        static_cast<long long>(wire_target_tn),
         course_deg,
         speed_kt,
         alt_ft,
@@ -348,7 +378,7 @@ std::optional<TargetSorting> parseTadilJ54(std::string_view csv) {
     }
 
     int active_int = 0;
-    std::uint32_t raw_target_tn = 0u;
+    std::int64_t raw_target_tn = 0;
     int air_spec = 0;
     int surf_spec = 0;
     int land_spec = 0;
@@ -360,7 +390,7 @@ std::optional<TargetSorting> parseTadilJ54(std::string_view csv) {
         !parseStrictInt(cols[3], out.environment) ||
         !parseStrictFiniteDouble(cols[4], out.lat_deg) ||
         !parseStrictFiniteDouble(cols[5], out.lon_deg) ||
-        !parseStrictUint32(cols[6], raw_target_tn) ||
+        !parseSignedInt64(cols[6], raw_target_tn) ||
         !parseStrictFiniteDouble(cols[7], out.course_deg) ||
         !parseStrictFiniteDouble(cols[8], out.speed_kt) ||
         !parseStrictFiniteDouble(cols[9], out.alt_ft) ||
@@ -370,8 +400,8 @@ std::optional<TargetSorting> parseTadilJ54(std::string_view csv) {
         !parseStrictInt(cols[13], land_spec) ||
         !parseStrictInt(cols[14], sub_spec) ||
         !parseStrictUint32(cols[15], raw_sender_stn) ||
-        !parseStrictUint32(cols[16], out.sender_object_id) ||
-        !parseStrictUint32(cols[17], out.target_object_id)) {
+        !parseItoaUint32(cols[16], out.sender_object_id) ||
+        !parseItoaUint32(cols[17], out.target_object_id)) {
         return std::nullopt;
     }
 
@@ -381,7 +411,10 @@ std::optional<TargetSorting> parseTadilJ54(std::string_view csv) {
     }
     out.sender_stn_octal5 = formatOctal5(*sender_oct15);
 
-    if (raw_target_tn != 0u) {
+    if (raw_target_tn < -1) {
+        return std::nullopt;
+    }
+    if (raw_target_tn > 0) {
         const auto target_oct15 = l16Tn19ToOctal15(static_cast<std::uint64_t>(raw_target_tn));
         if (!target_oct15.has_value()) {
             return std::nullopt;

@@ -75,6 +75,7 @@ private:
 
         void** pp_vi_obj_mgr = nullptr;
         void** pp_world_mgr = nullptr;
+        void** pp_global_mail = nullptr;
 
         using LinkBaseCtorFn = void(__fastcall*)(void*);
         using LinkBaseDtorFn = void(__fastcall*)(void*);
@@ -112,6 +113,7 @@ private:
         using DlCommSetBitsFn = void(__fastcall*)(void*, const std::bitset<32>&);
         using CommSetDefaultBitsFn = void(__fastcall*)(void*, const std::bitset<32>&);
         using GetDlTypeFn = int(__fastcall*)(const void*);
+        using EdMutexFn = void(__fastcall*)(void*);
 
         LinkBaseCtorFn link_ctor = nullptr;
         LinkBaseDtorFn link_dtor = nullptr;
@@ -147,6 +149,10 @@ private:
         GetDlTypeFn dl_get_type = nullptr;
         void* dl_recv_target = nullptr;
 
+        std::ptrdiff_t mo_get_dl_term_slot = -1;
+        EdMutexFn ed_mutex_lock = nullptr;
+        EdMutexFn ed_mutex_unlock = nullptr;
+
         bool ready() const noexcept;
     };
 
@@ -176,11 +182,25 @@ private:
         double y = 0.0;
         double z = 0.0;
         double last_seen_sec = 0.0;
+        bool has_pos = false;
         bool seen_l16 = false;
         bool seen_sadl = false;
     };
 
+    struct RecentRxEntry {
+        ObjectID node_id = 0;
+        TxChannel channel = TxChannel::Sadl;
+        ObjectID sender_id = 0;
+        std::string csv;
+        double model_time = 0.0;
+    };
+
+    using Mail0x13C9CallbackFn = void(__fastcall*)(ObjectID recipient_id, unsigned char dl_type,
+                                                   const datalink_msg& msg);
+
     static constexpr std::size_t kMaxCapturedFrames = 64u;
+    static constexpr double kRxDedupWindowSec = 0.20;
+    static constexpr std::size_t kMaxRxDedupEntries = 256u;
 
     bool refreshBindings() noexcept;
     void handleModelTimeRewind(double now_sec) noexcept;
@@ -203,7 +223,22 @@ private:
     bool createOwnedTerminal(TerminalHandle& out, void* moving_obj, DatalinkTypes dl_type,
                              double freq_hz, double bandwidth_hz, ObjectID node_id,
                              TxChannel channel, void* thunk_fn) noexcept;
-    bool tryBorrowLink16Terminal(TerminalHandle& out, ObjectID node_id, void* thunk_fn) noexcept;
+    bool tryBorrowTerminal(TerminalHandle& out, void* moving_obj, ObjectID node_id,
+                           DatalinkTypes dl_type, TxChannel channel, void* thunk_fn) noexcept;
+    void resolveGetDatalinkTerminalSlot() noexcept;
+    void installMail0x13C9Hook() noexcept;
+    void restoreMail0x13C9Hook() noexcept;
+    void pruneRecentRxDedup(double now_sec) noexcept;
+    bool hasRecentRxDedup(ObjectID node_id, TxChannel channel, ObjectID sender_id,
+                          std::string_view csv, double now_sec) noexcept;
+    void recordRecentRxDedup(ObjectID node_id, TxChannel channel, ObjectID sender_id,
+                             std::string_view csv, double now_sec);
+    void dispatchInboundMessage(ObjectID node_id, TxChannel channel, ObjectID sender_id,
+                                std::string_view csv);
+    void deliverFromMail0x13C9(ObjectID recipient_id, unsigned char dl_type,
+                               const datalink_msg& msg);
+    static void __fastcall onMail0x13C9Thunk(ObjectID recipient_id, unsigned char dl_type,
+                                             const datalink_msg& msg);
     void destroyTerminal(TerminalHandle& term) noexcept;
     std::optional<std::size_t> allocSlot() noexcept;
     void releaseSlot(std::size_t slot) noexcept;
@@ -236,6 +271,11 @@ private:
     double last_stats_log_time_ = 0.0;
     BridgeStats last_logged_stats_{};
 
+    bool mail_hook_installed_ = false;
+    bool mail_hook_failed_ = false;
+    void* mail_0x13c9_handler_ = nullptr;
+    Mail0x13C9CallbackFn orig_mail_0x13c9_fn_ = nullptr;
+
     std::uint32_t slot_used_mask_ = 0u;
     ObjectID last_resolved_sender_id_ = 0u;
     std::unordered_map<ObjectID, BridgeNode> nodes_;
@@ -243,6 +283,7 @@ private:
     std::unordered_map<ObjectID, CachedEntity> entity_cache_;
     std::deque<CapturedFrame> captured_rx_;
     std::deque<CapturedFrame> captured_tx_;
+    std::deque<RecentRxEntry> recent_rx_dedup_;
     datalink_msg scratch_tx_msg_{};
     datalink_msg scratch_rx_msg_{};
 };

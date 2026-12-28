@@ -34,6 +34,7 @@ struct BridgeConfig {
     bool mp_mail_los_check = false;
     bool log_j91_diagnostics = false;
     bool enable_test_hooks = false;
+    bool j91_emits_mini_spi = true;
     int lock_field_index = -1;
     std::uint32_t lock_field_mask = 0u;
 };

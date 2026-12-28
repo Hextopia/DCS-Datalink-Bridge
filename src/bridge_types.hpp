@@ -53,6 +53,7 @@ struct AirPpli {
     double speed_kt = 0.0;
     std::string callsign;
     std::uint32_t object_id = 0;
+    bool is_c2 = false;
 };
 
 struct AirTrack {

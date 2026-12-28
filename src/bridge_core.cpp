@@ -69,15 +69,17 @@ void eraseExpired(Map& map, Pred&& should_erase) {
 enum class CandidateKind : int {
     Heartbeat = 0,
     L16DonorHeartbeat = 1,
-    Flow1SadlPpli = 2,
-    Flow4L16Ppli = 3,
-    Flow4L16Status = 4,
-    Flow3MiniSpi = 5,
-    Flow5aTargetSortingClear = 6,
-    Flow5aHostileGround = 7,
-    Flow5aTargetSorting = 8,
-    Flow2SadlAirTrack = 9,
-    Flow5bFriendlyGround = 10,
+    L16DonorStatus = 2,
+    Flow1SadlPpli = 3,
+    Flow4L16Ppli = 4,
+    Flow4L16Status = 5,
+    Flow4L16SurvTrack = 6,
+    Flow3MiniSpi = 7,
+    Flow5aTargetSortingClear = 8,
+    Flow5aHostileGround = 9,
+    Flow5aTargetSorting = 10,
+    Flow2SadlAirTrack = 11,
+    Flow5bFriendlyGround = 12,
 };
 
 struct TxCandidate {
@@ -96,6 +98,7 @@ void BridgeCore::NodeState::clearDynamicState(double initial_tokens) noexcept {
     is_awacs = false;
     last_heartbeat_tx_sec.reset();
     last_l16_heartbeat_tx_sec.reset();
+    last_l16_donor_status_tx_sec.reset();
     tokens = initial_tokens;
     last_token_refill_sec.reset();
 
@@ -646,6 +649,7 @@ void BridgeCore::handleLink16TargetSorting(NodeState& node, CoalitionState& coal
     spi_entry.spi.lon_deg = sorting.lon_deg;
     spi_entry.spi.alt_ft = sorting.alt_ft;
     spi_entry.last_seen_sec = now_sec;
+    spi_entry.from_target_sorting = true;
 }
 
 void BridgeCore::handleLink16AirTrack(NodeState& node, CoalitionState& coal,
@@ -676,7 +680,8 @@ void BridgeCore::handleLink16AirTrack(NodeState& node, CoalitionState& coal,
 
     const std::optional<std::uint32_t> track_tn5 =
         track.track_tn_octal.empty() ? std::nullopt : parseOctal(track.track_tn_octal, 5u);
-    if (track_tn5.has_value() && coal.echo.isEchoL16TrackTn(*track_tn5)) {
+    if (track_tn5.has_value() &&
+        (coal.echo.isEchoL16TrackTn(*track_tn5) || coal.echo.isEchoL16Stn(*track_tn5))) {
         ++stats_.dropped_echo;
         return;
     }
@@ -793,19 +798,24 @@ void BridgeCore::handleLink16AirTrack(NodeState& node, CoalitionState& coal,
         }
     }
 
-    if (lock_active && fighter_tn4.has_value()) {
+    if (cfg_.j91_emits_mini_spi && lock_active && fighter_tn4.has_value()) {
         const std::string fighter_key = formatOctal4(*fighter_tn4);
         const auto own_stn_it = node.sender_id_to_l16_stn.find(sender_id);
         const bool has_distinct_sender_tn =
             sender_stn5.has_value() &&
             (own_stn_it == node.sender_id_to_l16_stn.end() || own_stn_it->second != *sender_stn5);
         auto& spi_entry = node.mini_spis[fighter_key];
-        if (spi_entry.spi.fighter_sadl_tn_octal4.empty() || now_sec >= spi_entry.last_seen_sec) {
+        const bool active_target_sorting =
+            spi_entry.from_target_sorting &&
+            (now_sec - spi_entry.last_seen_sec) < cfg_.mini_spi_expiry_sec;
+        if (!active_target_sorting &&
+            (spi_entry.spi.fighter_sadl_tn_octal4.empty() || now_sec >= spi_entry.last_seen_sec)) {
             spi_entry.spi.fighter_sadl_tn_octal4 = fighter_key;
             spi_entry.spi.lat_deg = spi_lat;
             spi_entry.spi.lon_deg = spi_lon;
             spi_entry.spi.alt_ft = spi_alt;
             spi_entry.last_seen_sec = now_sec;
+            spi_entry.from_target_sorting = false;
         }
         // Only record sender->key when a direct fighter used fallback TN before its J,16 arrived.
         if (!has_distinct_sender_tn && !sender_stn5.has_value() &&
@@ -1203,6 +1213,13 @@ void BridgeCore::stepNode(NodeState& node, double now_sec) {
                                          node.desc.object_id, {}, TxChannel::Link16,
                                          node.desc.object_id});
     }
+    if (emit_l16_donor_heartbeat &&
+        isDue(node.last_l16_donor_status_tx_sec, now_sec, cfg_.status_cadence_sec)) {
+        candidates.push_back(TxCandidate{TxPriority::Heartbeat, CandidateKind::L16DonorStatus,
+                                         node.last_l16_donor_status_tx_sec.value_or(kNeverSent),
+                                         node.desc.object_id, {}, TxChannel::Link16,
+                                         node.desc.object_id});
+    }
     for (const auto& [stn5, entry] : node.l16_pplis) {
         if (entry.hold_for_dual_stack_check &&
             (now_sec - entry.first_seen_sec) < (kDualStackHoldSec - kCadenceEpsilonSec)) {
@@ -1225,6 +1242,12 @@ void BridgeCore::stepNode(NodeState& node, double now_sec) {
                                              entry.last_status_tx_sec.value_or(kNeverSent), sadl_tn4,
                                              {}, TxChannel::Link16, node.desc.object_id});
         }
+        if (emit_l16_donor_heartbeat &&
+            isDue(entry.last_surv_tx_sec, now_sec, cfg_.ppli_cadence_sec)) {
+            candidates.push_back(TxCandidate{TxPriority::Ppli, CandidateKind::Flow4L16SurvTrack,
+                                             entry.last_surv_tx_sec.value_or(kNeverSent), sadl_tn4,
+                                             {}, TxChannel::Link16, node.desc.object_id});
+        }
     }
     for (const auto& [fighter_tn4, entry] : node.mini_spis) {
         if (isDue(entry.last_tx_sec, now_sec, cfg_.mini_spi_cadence_sec)) {
@@ -1235,10 +1258,13 @@ void BridgeCore::stepNode(NodeState& node, double now_sec) {
         }
     }
     for (std::size_t i = 0u; i < node.pending_target_sorting_clears.size(); ++i) {
+        const auto& clear_ts = node.pending_target_sorting_clears[i];
+        const std::uint32_t clear_sender_id =
+            (clear_ts.sender_object_id != 0u) ? clear_ts.sender_object_id : flow5_sender_id;
         candidates.push_back(TxCandidate{TxPriority::MiniSpiAndHostileGround,
                                          CandidateKind::Flow5aTargetSortingClear,
                                          kNeverSent, static_cast<std::uint64_t>(i),
-                                         {}, TxChannel::Link16, flow5_sender_id});
+                                         {}, TxChannel::Link16, clear_sender_id});
     }
     for (const auto& [stable_key, entry] : node.hostile_ground_markers) {
         if (isDue(entry.last_tx_sec, now_sec, cfg_.hostile_ground_cadence_sec)) {
@@ -1247,13 +1273,18 @@ void BridgeCore::stepNode(NodeState& node, double now_sec) {
                                              entry.last_tx_sec.value_or(kNeverSent), stable_key,
                                              {}, TxChannel::Link16, flow5_sender_id});
         }
-        if (entry.is_spi &&
-            findA10PpliForMarker(node, entry.source_sadl_tn4, entry.lead_sender_id) != nullptr &&
-            isDue(entry.last_sorting_tx_sec, now_sec, cfg_.hostile_ground_cadence_sec)) {
-            candidates.push_back(TxCandidate{TxPriority::MiniSpiAndHostileGround,
-                                             CandidateKind::Flow5aTargetSorting,
-                                             entry.last_sorting_tx_sec.value_or(kNeverSent),
-                                             stable_key, {}, TxChannel::Link16, flow5_sender_id});
+        if (entry.is_spi) {
+            const SadlPpliEntry* a10_ppli =
+                findA10PpliForMarker(node, entry.source_sadl_tn4, entry.lead_sender_id);
+            if (a10_ppli != nullptr &&
+                isDue(entry.last_sorting_tx_sec, now_sec, cfg_.hostile_ground_cadence_sec)) {
+                const std::uint32_t ts_sender_id =
+                    (a10_ppli->ppli.object_id != 0u) ? a10_ppli->ppli.object_id : flow5_sender_id;
+                candidates.push_back(TxCandidate{TxPriority::MiniSpiAndHostileGround,
+                                                 CandidateKind::Flow5aTargetSorting,
+                                                 entry.last_sorting_tx_sec.value_or(kNeverSent),
+                                                 stable_key, {}, TxChannel::Link16, ts_sender_id});
+            }
         }
     }
     for (const auto& [track_key, entry] : node.l16_air_tracks) {
@@ -1350,9 +1381,22 @@ void BridgeCore::stepNode(NodeState& node, double now_sec) {
                 ppli.speed_kt = node.desc.speed_kt;
                 ppli.callsign = sanitizeCallsign(node.desc.callsign);
                 ppli.object_id = node.desc.object_id;
+                ppli.is_c2 = true;
                 csv = codec_.encodeL16AirPpli(ppli);
                 if (!csv.empty()) {
                     node.last_l16_heartbeat_tx_sec = now_sec;
+                }
+                break;
+            }
+            case CandidateKind::L16DonorStatus: {
+                if (!own_l16_stn.has_value()) {
+                    continue;
+                }
+                PlatformStatus status{formatOctal5(*own_l16_stn), kDefaultA10FuelPercent,
+                                      kAirSpecificE3};
+                csv = codec_.encodeL16PlatformStatus(status);
+                if (!csv.empty()) {
+                    node.last_l16_donor_status_tx_sec = now_sec;
                 }
                 break;
             }
@@ -1378,6 +1422,29 @@ void BridgeCore::stepNode(NodeState& node, double now_sec) {
                 csv = codec_.encodeL16PlatformStatus(status);
                 if (!csv.empty()) {
                     entry.last_status_tx_sec = now_sec;
+                }
+                break;
+            }
+            case CandidateKind::Flow4L16SurvTrack: {
+                auto& entry = node.sadl_pplis.at(static_cast<std::uint32_t>(cand.key));
+                const auto stn5 = parseOctal(entry.ppli.tn_octal, 5u);
+                if (!stn5.has_value()) {
+                    continue;
+                }
+                AirTrack trk{};
+                trk.track_tn_octal = entry.ppli.tn_octal;
+                trk.identity = kIdentFriend;
+                trk.platform = entry.ppli.platform;
+                trk.air_specific_type = kAirSpecificA10;
+                trk.lat_deg = entry.ppli.lat_deg;
+                trk.lon_deg = entry.ppli.lon_deg;
+                trk.alt_ft = entry.ppli.alt_ft;
+                trk.course_deg = entry.ppli.course_deg;
+                trk.speed_kt = entry.ppli.speed_kt;
+                trk.object_id = entry.ppli.object_id;
+                csv = codec_.encodeL16AirTrack(trk, *stn5, kAirSpecificA10);
+                if (!csv.empty()) {
+                    entry.last_surv_tx_sec = now_sec;
                 }
                 break;
             }
@@ -1425,7 +1492,7 @@ void BridgeCore::stepNode(NodeState& node, double now_sec) {
                 ts.speed_kt = 0.0;
                 ts.identity = kIdentHostile;
                 ts.specific_type = 0;
-                ts.target_tn_octal5 = entry.track.track_tn_octal;
+                // Leave target_tn_octal5 empty so formatTadilJ54 emits -1 (matching Hornet TXDSG).
                 ts.sender_stn_octal5 = a10_ppli->ppli.tn_octal;
                 ts.sender_object_id = a10_ppli->ppli.object_id;
                 ts.target_object_id = 0u;

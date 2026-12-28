@@ -267,6 +267,7 @@ int l_configure(lua_State* L) {
         readBoolField(L, 1, "mp_mail_los_check", cfg.mp_mail_los_check);
         readBoolField(L, 1, "log_j91_diagnostics", cfg.log_j91_diagnostics);
         readBoolField(L, 1, "enable_test_hooks", cfg.enable_test_hooks);
+        readBoolField(L, 1, "j91_emits_mini_spi", cfg.j91_emits_mini_spi);
         readIntField(L, 1, "lock_field_index", cfg.lock_field_index);
         readUintField(L, 1, "lock_field_mask", cfg.lock_field_mask);
         g_runtime.configure(cfg);

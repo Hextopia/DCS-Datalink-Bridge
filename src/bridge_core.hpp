@@ -82,6 +82,7 @@ private:
         MiniSpi spi;
         double last_seen_sec = 0.0;
         std::optional<double> last_tx_sec;
+        bool from_target_sorting = false;
     };
 
     struct SadlPpliEntry {
@@ -89,6 +90,7 @@ private:
         double last_seen_sec = 0.0;
         std::optional<double> last_ppli_tx_sec;
         std::optional<double> last_status_tx_sec;
+        std::optional<double> last_surv_tx_sec;
     };
 
     struct GroundTrackEntry {
@@ -132,6 +134,7 @@ private:
         bool is_awacs = false;
         std::optional<double> last_heartbeat_tx_sec;
         std::optional<double> last_l16_heartbeat_tx_sec;
+        std::optional<double> last_l16_donor_status_tx_sec;
         double tokens = 0.0;
         std::optional<double> last_token_refill_sec;
 

@@ -92,6 +92,28 @@ struct DispatchEntry {
 
 // Accessed strictly on DCS's main simulation thread (no background threads).
 std::unordered_map<const void*, DispatchEntry> g_comm_dispatch;
+DcsBridgeRuntime* g_mail_hook_runtime = nullptr;
+
+struct EdMutexGuard {
+    void* mutex_ptr = nullptr;
+    void(__fastcall* unlock_fn)(void*) = nullptr;
+
+    EdMutexGuard(void* mtx, void(__fastcall* lock)(void*), void(__fastcall* unlock)(void*)) noexcept
+        : mutex_ptr(mtx), unlock_fn(unlock) {
+        if (mutex_ptr != nullptr && lock != nullptr) {
+            lock(mutex_ptr);
+        }
+    }
+
+    ~EdMutexGuard() noexcept {
+        if (mutex_ptr != nullptr && unlock_fn != nullptr) {
+            unlock_fn(mutex_ptr);
+        }
+    }
+
+    EdMutexGuard(const EdMutexGuard&) = delete;
+    EdMutexGuard& operator=(const EdMutexGuard&) = delete;
+};
 
 std::string edToStd(const ed::string* s) {
     if (s == nullptr || s->c_str() == nullptr || s->size() == 0u) {
@@ -263,6 +285,10 @@ bool DcsBridgeRuntime::refreshBindings() noexcept {
                              api_.pp_vi_obj_mgr);
     (void)dcs::resolveSymbol(L"WorldGeneral.dll", "?globalWorldManager@@3PEAVWorldManager@@EA",
                              api_.pp_world_mgr);
+    (void)dcs::resolveSymbol(L"edCore.dll", "?globalMail@@3PEAVServer@Mail@@EA",
+                             api_.pp_global_mail);
+    (void)dcs::resolveSymbol(L"edCore.dll", "?lock@mutex@ed@@QEAAXXZ", api_.ed_mutex_lock);
+    (void)dcs::resolveSymbol(L"edCore.dll", "?unlock@mutex@ed@@QEAAXXZ", api_.ed_mutex_unlock);
 
     (void)dcs::resolveSymbol(L"edCore.dll", "??0LinkBase@@QEAA@XZ", api_.link_ctor);
     (void)dcs::resolveSymbol(L"edCore.dll", "??1LinkBase@@QEAA@XZ", api_.link_dtor);
@@ -336,6 +362,7 @@ bool DcsBridgeRuntime::refreshBindings() noexcept {
                              "?receive_msg@wDatalinkCommunicator@@UEAAXAEBUdatalink_msg@@@Z",
                              api_.dl_recv_target);
 
+    resolveGetDatalinkTerminalSlot();
     return api_.ready();
 }
 
@@ -368,14 +395,19 @@ void DcsBridgeRuntime::onMissionStart(bool is_multiplayer) {
         return;
     }
     core_.reset();
+    if (is_multiplayer_) {
+        installMail0x13C9Hook();
+    }
     dcsLog(is_multiplayer_ ? "Started in MP mode" : "Started in SP mode");
 }
 
 void DcsBridgeRuntime::onMissionStop() {
+    restoreMail0x13C9Hook();
     detachAllNodes();
     mission_entities_.clear();
     entity_cache_.clear();
     clearCapturedFrames();
+    recent_rx_dedup_.clear();
     core_.reset();
     mission_active_ = false;
     fallback_scan_done_ = false;
@@ -395,6 +427,7 @@ void DcsBridgeRuntime::handleModelTimeRewind(double now_sec) noexcept {
     }
     if (has_model_time_ && now_sec < current_model_time_) {
         entity_cache_.clear();
+        recent_rx_dedup_.clear();
         has_last_step_time_ = false;
         last_step_time_ = now_sec;
         has_last_stats_log_ = false;
@@ -711,31 +744,80 @@ bool DcsBridgeRuntime::createOwnedTerminal(TerminalHandle& out, void* moving_obj
     return true;
 }
 
-bool DcsBridgeRuntime::tryBorrowLink16Terminal(TerminalHandle& out, ObjectID node_id,
-                                               void* thunk_fn) noexcept {
+void DcsBridgeRuntime::resolveGetDatalinkTerminalSlot() noexcept {
+    if (api_.mo_get_dl_term_slot >= 40) {
+        return;
+    }
+    HMODULE h_transport = GetModuleHandleW(L"Transport.dll");
+    if (h_transport == nullptr) {
+        return;
+    }
+    auto* vtab = reinterpret_cast<void* const*>(
+        GetProcAddress(h_transport, "??_7woCar@@6BviObject@@@"));
+    auto* target_fn = reinterpret_cast<void*>(
+        GetProcAddress(h_transport, "?getDatalinkTerminal@woCar@@UEBAPEAVIwDatalinkTerminal@@E@Z"));
+    if (vtab == nullptr || target_fn == nullptr) {
+        return;
+    }
+    const ModuleBounds transport_bounds = queryModuleBoundsForAddress(target_fn);
+    if (transport_bounds.base == 0u) {
+        return;
+    }
+    std::ptrdiff_t matched_slot = -1;
+    int match_count = 0;
+    for (std::ptrdiff_t slot = 0; slot < 96; ++slot) {
+        if (!transport_bounds.contains(&vtab[slot], sizeof(void*))) {
+            break;
+        }
+        if (vtab[slot] == target_fn) {
+            matched_slot = slot;
+            ++match_count;
+        }
+    }
+    if (match_count == 1 && matched_slot >= 40 && matched_slot <= 80) {
+        api_.mo_get_dl_term_slot = matched_slot;
+        std::ostringstream oss;
+        oss << "Resolved MovingObject::getDatalinkTerminal vtable slot=" << matched_slot;
+        dcsLog(oss.str());
+    }
+}
+
+bool DcsBridgeRuntime::tryBorrowTerminal(TerminalHandle& out, void* moving_obj, ObjectID node_id,
+                                         DatalinkTypes dl_type, TxChannel channel,
+                                         void* thunk_fn) noexcept {
     out = TerminalHandle{};
-    wCommunicator* existing = wCommunicator::getById(node_id);
-    if (existing == nullptr || api_.dl_get_type == nullptr) {
+    if (moving_obj == nullptr || api_.mo_get_dl_term_slot < 40 || api_.dl_get_type == nullptr) {
+        return false;
+    }
+
+    void* const* mo_vtab = *reinterpret_cast<void* const* const*>(moving_obj);
+    if (mo_vtab == nullptr || mo_vtab[api_.mo_get_dl_term_slot] == nullptr) {
+        return false;
+    }
+
+    using GetDlTermFn = void*(__fastcall*)(const void*, unsigned char);
+    auto get_term = reinterpret_cast<GetDlTermFn>(mo_vtab[api_.mo_get_dl_term_slot]);
+    void* existing = get_term(moving_obj, static_cast<unsigned char>(dl_type));
+    if (existing == nullptr) {
         return false;
     }
 
     void* const vptr = *reinterpret_cast<void* const*>(existing);
     const ModuleBounds owner_bounds = queryModuleBoundsForAddress(vptr);
-    // Day-1: wCommunicator::getById may return an embedded wCommunicator subobject rather than
-    // the primary wDatalinkCommunicator base; require_zero_offset=true guards dl_get_type().
     if (owner_bounds.base == 0u ||
         (!hasMsvcRttiBase(existing, ".?AVwDatalinkCommunicator@@", owner_bounds, true) &&
          !hasMsvcRttiBase(existing, ".?AVwDatalinkCommunicatorCmn@@", owner_bounds, true))) {
         return false;
     }
 
-    if (api_.dl_get_type(existing) != DATALINK_TYPE_LINK16) {
+    if (api_.dl_get_type(existing) != static_cast<int>(dl_type)) {
         return false;
     }
 
+    const char* label = (channel == TxChannel::Link16) ? "Link-16" : "SADL";
     if (!out.hook.install(existing, api_.dl_recv_target, thunk_fn, owner_bounds, false)) {
         std::ostringstream oss;
-        oss << "Borrowed Link-16 terminal on unit " << node_id
+        oss << "Borrowed " << label << " terminal on unit " << node_id
             << " overrides receive_msg or crosses module bounds; skipping hook safely";
         dcsLog(oss.str());
         return false;
@@ -744,12 +826,175 @@ bool DcsBridgeRuntime::tryBorrowLink16Terminal(TerminalHandle& out, ObjectID nod
     out.comm = existing;
     out.owned = false;
     g_comm_dispatch[out.comm] = DispatchEntry{
-        this, node_id, TxChannel::Link16, out.hook.originalFn(), false};
+        this, node_id, channel, out.hook.originalFn(), false};
 
     std::ostringstream oss;
-    oss << "Borrowed existing Link-16 terminal on unit " << node_id;
+    oss << "Borrowed existing " << label << " terminal on unit " << node_id;
     dcsLog(oss.str());
     return true;
+}
+
+void DcsBridgeRuntime::installMail0x13C9Hook() noexcept {
+    if (mail_hook_installed_ || mail_hook_failed_) {
+        return;
+    }
+    if (api_.pp_global_mail == nullptr || *api_.pp_global_mail == nullptr ||
+        api_.ed_mutex_lock == nullptr || api_.ed_mutex_unlock == nullptr ||
+        api_.h_edcore == nullptr || api_.h_wradio == nullptr) {
+        return;
+    }
+
+    void* srv = *api_.pp_global_mail;
+    void* const* srv_vtab = *reinterpret_cast<void* const* const*>(srv);
+    if (srv_vtab == nullptr) {
+        mail_hook_failed_ = true;
+        return;
+    }
+
+    const ModuleBounds edcore_bounds = queryModuleBoundsForAddress(srv_vtab);
+    if (edcore_bounds.base == 0u ||
+        reinterpret_cast<HMODULE>(edcore_bounds.base) != api_.h_edcore ||
+        !edcore_bounds.contains(&srv_vtab[4], sizeof(void*)) ||
+        srv_vtab[4] == nullptr) {
+        dcsLog("MP 0x13C9 mail hook skipped: globalMail vtable validation failed");
+        mail_hook_failed_ = true;
+        return;
+    }
+
+    using GetFlagsFn = unsigned int(__fastcall*)(void*, unsigned int, unsigned int);
+    auto get_flags = reinterpret_cast<GetFlagsFn>(srv_vtab[4]);
+    const unsigned int flags = get_flags(srv, 0x13C9u, 0u);
+    if (flags != 0x8000u) {
+        std::ostringstream oss;
+        oss << "MP 0x13C9 mail hook deferred: flags=0x" << std::hex << flags;
+        dcsLog(oss.str());
+        return;
+    }
+
+    auto* srv_bytes = static_cast<std::byte*>(srv);
+    EdMutexGuard lock(srv_bytes + 0x08u, api_.ed_mutex_lock, api_.ed_mutex_unlock);
+
+    struct MailHashNode {
+        MailHashNode* next;
+        MailHashNode* prev;
+        std::uint32_t msg_id;
+        std::uint32_t pad;
+        void* handler;
+    };
+
+    const auto* head = *reinterpret_cast<MailHashNode* const*>(srv_bytes + 0x40u);
+    const std::size_t count = *reinterpret_cast<const std::size_t*>(srv_bytes + 0x48u);
+    if (head == nullptr || count == 0u || count > 4096u) {
+        dcsLog("MP 0x13C9 mail hook skipped: handler map bounds invalid");
+        mail_hook_failed_ = true;
+        return;
+    }
+
+    const MailHashNode* cur = head->next;
+    std::size_t steps = 0u;
+    while (cur != nullptr && cur != head && steps < count) {
+        if (cur->msg_id == 0x13C9u && cur->handler != nullptr) {
+            auto* h_bytes = static_cast<std::byte*>(cur->handler);
+            void* const h_vptr = *reinterpret_cast<void* const*>(h_bytes);
+            const ModuleBounds wradio_bounds = queryModuleBoundsForAddress(h_vptr);
+            if (wradio_bounds.base == 0u ||
+                reinterpret_cast<HMODULE>(wradio_bounds.base) != api_.h_wradio) {
+                dcsLog("MP 0x13C9 mail hook skipped: handler vptr not in wRadio.dll");
+                mail_hook_failed_ = true;
+                return;
+            }
+            const std::uint32_t h_msg_id =
+                *reinterpret_cast<const std::uint32_t*>(h_bytes + 0x0Cu);
+            const std::uint32_t h_flags =
+                *reinterpret_cast<const std::uint32_t*>(h_bytes + 0x10u);
+            if (h_msg_id != 0x13C9u || h_flags != 0x8000u) {
+                dcsLog("MP 0x13C9 mail hook skipped: handler id/flags mismatch");
+                mail_hook_failed_ = true;
+                return;
+            }
+            auto* fn_slot = reinterpret_cast<Mail0x13C9CallbackFn*>(h_bytes + 0x20u);
+            Mail0x13C9CallbackFn existing_fn = *fn_slot;
+            if (existing_fn == &DcsBridgeRuntime::onMail0x13C9Thunk) {
+                mail_0x13c9_handler_ = cur->handler;
+                g_mail_hook_runtime = this;
+                mail_hook_installed_ = true;
+                return;
+            }
+            if (!wradio_bounds.contains(reinterpret_cast<const void*>(existing_fn), 1u)) {
+                dcsLog("MP 0x13C9 mail hook skipped: callback pointer outside wRadio.dll");
+                mail_hook_failed_ = true;
+                return;
+            }
+            mail_0x13c9_handler_ = cur->handler;
+            orig_mail_0x13c9_fn_ = existing_fn;
+            g_mail_hook_runtime = this;
+            *fn_slot = &DcsBridgeRuntime::onMail0x13C9Thunk;
+            mail_hook_installed_ = true;
+            dcsLog("Installed MP 0x13C9 datalink mail hook");
+            return;
+        }
+        cur = cur->next;
+        ++steps;
+    }
+
+    dcsLog("MP 0x13C9 mail hook skipped: handler entry not found");
+    mail_hook_failed_ = true;
+}
+
+void DcsBridgeRuntime::restoreMail0x13C9Hook() noexcept {
+    if (mail_hook_installed_ && mail_0x13c9_handler_ != nullptr && orig_mail_0x13c9_fn_ != nullptr) {
+        if (api_.pp_global_mail != nullptr && *api_.pp_global_mail != nullptr &&
+            api_.ed_mutex_lock != nullptr && api_.ed_mutex_unlock != nullptr) {
+            auto* srv_bytes = static_cast<std::byte*>(*api_.pp_global_mail);
+            EdMutexGuard lock(srv_bytes + 0x08u, api_.ed_mutex_lock, api_.ed_mutex_unlock);
+            auto* fn_slot = reinterpret_cast<Mail0x13C9CallbackFn*>(
+                static_cast<std::byte*>(mail_0x13c9_handler_) + 0x20u);
+            if (*fn_slot == &DcsBridgeRuntime::onMail0x13C9Thunk) {
+                *fn_slot = orig_mail_0x13c9_fn_;
+            }
+        }
+    }
+    mail_hook_installed_ = false;
+    mail_hook_failed_ = false;
+    mail_0x13c9_handler_ = nullptr;
+    orig_mail_0x13c9_fn_ = nullptr;
+    if (g_mail_hook_runtime == this) {
+        g_mail_hook_runtime = nullptr;
+    }
+    recent_rx_dedup_.clear();
+}
+
+void DcsBridgeRuntime::pruneRecentRxDedup(double now_sec) noexcept {
+    while (!recent_rx_dedup_.empty()) {
+        const double age = now_sec - recent_rx_dedup_.front().model_time;
+        if (age > kRxDedupWindowSec || age < -kRxDedupWindowSec) {
+            recent_rx_dedup_.pop_front();
+        } else {
+            break;
+        }
+    }
+}
+
+bool DcsBridgeRuntime::hasRecentRxDedup(ObjectID node_id, TxChannel channel, ObjectID sender_id,
+                                        std::string_view csv, double now_sec) noexcept {
+    pruneRecentRxDedup(now_sec);
+    for (const auto& entry : recent_rx_dedup_) {
+        if (entry.node_id == node_id && entry.channel == channel &&
+            entry.sender_id == sender_id && entry.csv == csv) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void DcsBridgeRuntime::recordRecentRxDedup(ObjectID node_id, TxChannel channel, ObjectID sender_id,
+                                           std::string_view csv, double now_sec) {
+    pruneRecentRxDedup(now_sec);
+    while (recent_rx_dedup_.size() >= kMaxRxDedupEntries) {
+        recent_rx_dedup_.pop_front();
+    }
+    recent_rx_dedup_.push_back(RecentRxEntry{
+        node_id, channel, sender_id, std::string(csv), now_sec});
 }
 
 void DcsBridgeRuntime::destroyTerminal(TerminalHandle& term) noexcept {
@@ -822,6 +1067,7 @@ void DcsBridgeRuntime::cacheEntityFromPointer(void* moving_obj, ObjectID id, int
     ce.y = pt.y;
     ce.z = pt.z;
     ce.last_seen_sec = now_sec;
+    ce.has_pos = true;
     if (channel.has_value()) {
         if (*channel == TxChannel::Link16) {
             ce.seen_l16 = true;
@@ -909,29 +1155,32 @@ bool DcsBridgeRuntime::attachNode(const TaggedBacnUnit& unit) {
         return false;
     }
 
-    // Attempt borrowing an existing Link-16 terminal (e.g., stock E-3A) BEFORE creating
-    // node.sadl so wCommunicator::getById cannot observe our own newly created SADL terminal.
-    const bool borrowed_l16 = tryBorrowLink16Terminal(
-        node.l16, node.object_id,
-        reinterpret_cast<void*>(&DcsBridgeRuntime::onLink16ReceiveThunk));
+    if (api_.mo_get_dl_term_slot < 40) {
+        resolveGetDatalinkTerminalSlot();
+    }
 
-    if (!createOwnedTerminal(node.sadl, moving_obj, DATALINK_TYPE_SADL,
-                             kSadlFreqHz, kSadlBwHz, node.object_id,
-                             TxChannel::Sadl,
-                             reinterpret_cast<void*>(&DcsBridgeRuntime::onSadlReceiveThunk))) {
-        destroyTerminal(node.l16);
-        destroyUnitLink(node);
-        releaseSlot(*slot);
-        return false;
+    // Attempt borrowing existing engine datalink terminals (e.g., stock E-3A Link-16 or M1097 SADL)
+    // BEFORE creating owned terminals.
+    const bool borrowed_l16 = tryBorrowTerminal(
+        node.l16, moving_obj, node.object_id, DATALINK_TYPE_LINK16, TxChannel::Link16,
+        reinterpret_cast<void*>(&DcsBridgeRuntime::onLink16ReceiveThunk));
+    const bool borrowed_sadl = tryBorrowTerminal(
+        node.sadl, moving_obj, node.object_id, DATALINK_TYPE_SADL, TxChannel::Sadl,
+        reinterpret_cast<void*>(&DcsBridgeRuntime::onSadlReceiveThunk));
+
+    if (!borrowed_sadl) {
+        if (!createOwnedTerminal(node.sadl, moving_obj, DATALINK_TYPE_SADL,
+                                 kSadlFreqHz, kSadlBwHz, node.object_id,
+                                 TxChannel::Sadl,
+                                 reinterpret_cast<void*>(&DcsBridgeRuntime::onSadlReceiveThunk))) {
+            destroyTerminal(node.l16);
+            destroyUnitLink(node);
+            releaseSlot(*slot);
+            return false;
+        }
     }
 
     if (!borrowed_l16) {
-        if (wCommunicator::getById(node.object_id) != nullptr) {
-            std::ostringstream oss;
-            oss << "Note: existing non-Link16 wCommunicator present on unit " << node.object_id
-                << "; proceeding with owned Link-16 terminal (verify coexistence on Day-1)";
-            dcsLog(oss.str());
-        }
         if (!createOwnedTerminal(
                 node.l16, moving_obj, DATALINK_TYPE_LINK16,
                 kLink16FreqHz, kLink16BwHz, node.object_id,
@@ -958,7 +1207,8 @@ bool DcsBridgeRuntime::attachNode(const TaggedBacnUnit& unit) {
     oss << "Attached BACN node id=" << it->second.object_id
         << " coal=" << it->second.coalition
         << " slot=" << it->second.slot
-        << " l16=" << (borrowed_l16 ? "borrowed" : "owned");
+        << " l16=" << (borrowed_l16 ? "borrowed" : "owned")
+        << " sadl=" << (borrowed_sadl ? "borrowed" : "owned");
     dcsLog(oss.str());
     return true;
 }
@@ -1089,6 +1339,10 @@ void DcsBridgeRuntime::step() {
         return;
     }
 
+    if (is_multiplayer_ && !mail_hook_installed_ && !mail_hook_failed_) {
+        installMail0x13C9Hook();
+    }
+
     const double now_sec = wTime::GetModelTime();
     if (!std::isfinite(now_sec)) {
         return;
@@ -1186,18 +1440,24 @@ std::optional<EntityInfo> DcsBridgeRuntime::lookupSender(std::uint32_t object_id
         return entity_cache_[real_id].info;
     }
 
-    if (const auto me = mission_entities_.find(object_id); me != mission_entities_.end()) {
-        return me->second;
-    }
-
+    const auto me = mission_entities_.find(object_id);
     auto cached = entity_cache_.find(object_id);
-    if (cached != entity_cache_.end() &&
-        (lat_deg == 0.0 && lon_deg == 0.0 ||
-         (current_model_time_ - cached->second.last_seen_sec) <= 5.0)) {
-        return cached->second.info;
+    const bool has_coords = (lat_deg != 0.0 || lon_deg != 0.0);
+    const bool needs_pos_refresh =
+        has_coords &&
+        (cached == entity_cache_.end() || !cached->second.has_pos ||
+         (current_model_time_ - cached->second.last_seen_sec) > 5.0);
+
+    if (!needs_pos_refresh) {
+        if (me != mission_entities_.end()) {
+            return me->second;
+        }
+        if (cached != entity_cache_.end()) {
+            return cached->second.info;
+        }
     }
 
-    if (lat_deg != 0.0 || lon_deg != 0.0) {
+    if (has_coords) {
         double x = 0.0;
         double z = 0.0;
         MapCoordsSpace::MapCoords::GetCoords(lat_deg, lon_deg, x, z);
@@ -1211,10 +1471,14 @@ std::optional<EntityInfo> DcsBridgeRuntime::lookupSender(std::uint32_t object_id
             }
         } else if (confirmed_dead) {
             entity_cache_.erase(object_id);
+            mission_entities_.erase(object_id);
             return std::nullopt;
         }
     }
 
+    if (me != mission_entities_.end()) {
+        return me->second;
+    }
     if (cached != entity_cache_.end()) {
         return cached->second.info;
     }
@@ -1328,31 +1592,36 @@ void __fastcall DcsBridgeRuntime::onSadlReceiveThunk(void* self, const datalink_
     }
 }
 
-void DcsBridgeRuntime::handleReceive(const void* comm, TxChannel channel,
-                                     const datalink_msg& msg) {
-    auto it = g_comm_dispatch.find(comm);
-    if (it == g_comm_dispatch.end() || !mission_active_ || !codec_ready_) {
+void __fastcall DcsBridgeRuntime::onMail0x13C9Thunk(ObjectID recipient_id,
+                                                       unsigned char dl_type,
+                                                       const datalink_msg& msg) {
+    DcsBridgeRuntime* const runtime = g_mail_hook_runtime;
+    const Mail0x13C9CallbackFn orig_fn = (runtime != nullptr) ? runtime->orig_mail_0x13c9_fn_ : nullptr;
+    if (orig_fn != nullptr) {
+        orig_fn(recipient_id, dl_type, msg);
+    }
+    if (runtime == nullptr) {
         return;
     }
-    if (!msg.is_text_info || msg.message.c_str() == nullptr || msg.message.size() == 0u) {
-        return;
+    try {
+        runtime->deliverFromMail0x13C9(recipient_id, dl_type, msg);
+    } catch (...) {
+        dcsLog("Exception caught in onMail0x13C9Thunk");
     }
+}
 
-    const double now_sec = wTime::GetModelTime();
-    handleModelTimeRewind(now_sec);
-
-    const std::string_view csv(msg.message.c_str(), msg.message.size());
-    last_resolved_sender_id_ = msg.senderID;
-    recordCapturedFrame(captured_rx_, it->second.node_id, channel, msg.senderID, csv);
+void DcsBridgeRuntime::dispatchInboundMessage(ObjectID node_id, TxChannel channel,
+                                              ObjectID sender_id, std::string_view csv) {
+    last_resolved_sender_id_ = sender_id;
+    recordCapturedFrame(captured_rx_, node_id, channel, sender_id, csv);
     if (channel == TxChannel::Link16) {
-        core_.onLink16Message(it->second.node_id, msg.senderID, csv, current_model_time_);
+        core_.onLink16Message(node_id, sender_id, csv, current_model_time_);
     } else {
-        core_.onSadlMessage(it->second.node_id, msg.senderID, csv, current_model_time_);
+        core_.onSadlMessage(node_id, sender_id, csv, current_model_time_);
     }
 
     // Update band flags after core_ calls lookupSender so newly cached senders are tagged immediately.
-    const ObjectID effective_id =
-        (msg.senderID != 0u) ? msg.senderID : last_resolved_sender_id_;
+    const ObjectID effective_id = (sender_id != 0u) ? sender_id : last_resolved_sender_id_;
     if (effective_id != 0u) {
         auto ce = entity_cache_.find(effective_id);
         if (ce == entity_cache_.end()) {
@@ -1373,6 +1642,115 @@ void DcsBridgeRuntime::handleReceive(const void* comm, TxChannel channel,
             }
         }
     }
+}
+
+void DcsBridgeRuntime::deliverFromMail0x13C9(ObjectID recipient_id, unsigned char dl_type,
+                                             const datalink_msg& msg) {
+    if (!mission_active_ || !codec_ready_ || nodes_.empty()) {
+        return;
+    }
+    if (!msg.is_text_info || msg.message.c_str() == nullptr || msg.message.size() == 0u) {
+        return;
+    }
+    TxChannel channel = TxChannel::Sadl;
+    if (dl_type == static_cast<unsigned char>(DATALINK_TYPE_SADL)) {
+        channel = TxChannel::Sadl;
+    } else if (dl_type == static_cast<unsigned char>(DATALINK_TYPE_LINK16)) {
+        channel = TxChannel::Link16;
+    } else {
+        return;
+    }
+    if (msg.senderID != 0u && nodes_.contains(msg.senderID)) {
+        return;
+    }
+
+    const double now_sec = wTime::GetModelTime();
+    handleModelTimeRewind(now_sec);
+
+    int known_coal = 0;
+    bool has_pos = false;
+    double sx = 0.0;
+    double sy = 0.0;
+    double sz = 0.0;
+
+    if (msg.senderID != 0u) {
+        if (const auto me = mission_entities_.find(msg.senderID); me != mission_entities_.end()) {
+            known_coal = me->second.coalition;
+        }
+        auto ce = entity_cache_.find(msg.senderID);
+        if (ce != entity_cache_.end()) {
+            if (known_coal == 0) {
+                known_coal = ce->second.info.coalition;
+            }
+            if (ce->second.has_pos) {
+                if ((current_model_time_ - ce->second.last_seen_sec) > 5.0) {
+                    if (void* mo = findMovingObjectInBox(msg.senderID, ce->second.x, ce->second.z,
+                                                         -5000.0, 30000.0, 5000.0)) {
+                        const int coal = api_.mo_coalition(mo);
+                        if (isValidCoalition(coal)) {
+                            cacheEntityFromPointer(mo, msg.senderID, coal, current_model_time_,
+                                                   std::nullopt);
+                            ce = entity_cache_.find(msg.senderID);
+                        }
+                    }
+                }
+                if (ce != entity_cache_.end() && ce->second.has_pos) {
+                    has_pos = true;
+                    sx = ce->second.x;
+                    sy = ce->second.y;
+                    sz = ce->second.z;
+                }
+            }
+        }
+    }
+
+    if (known_coal == 0 && recipient_id != 0u) {
+        if (const auto me = mission_entities_.find(recipient_id); me != mission_entities_.end()) {
+            known_coal = me->second.coalition;
+        } else if (const auto ce = entity_cache_.find(recipient_id); ce != entity_cache_.end()) {
+            known_coal = ce->second.info.coalition;
+        }
+    }
+
+    const std::string_view csv(msg.message.c_str(), msg.message.size());
+    std::vector<ObjectID> targets;
+    targets.reserve(nodes_.size());
+    for (const auto& [node_id, node] : nodes_) {
+        if (known_coal != 0 && node.coalition != known_coal) {
+            continue;
+        }
+        if (has_pos && !passesHorizonCheck(sx, sy, sz, node.last_x, node.last_y, node.last_z)) {
+            continue;
+        }
+        if (hasRecentRxDedup(node_id, channel, msg.senderID, csv, current_model_time_)) {
+            continue;
+        }
+        targets.push_back(node_id);
+    }
+
+    for (ObjectID node_id : targets) {
+        recordRecentRxDedup(node_id, channel, msg.senderID, csv, current_model_time_);
+        dispatchInboundMessage(node_id, channel, msg.senderID, csv);
+    }
+}
+
+void DcsBridgeRuntime::handleReceive(const void* comm, TxChannel channel,
+                                     const datalink_msg& msg) {
+    auto it = g_comm_dispatch.find(comm);
+    if (it == g_comm_dispatch.end() || !mission_active_ || !codec_ready_) {
+        return;
+    }
+    if (!msg.is_text_info || msg.message.c_str() == nullptr || msg.message.size() == 0u) {
+        return;
+    }
+
+    const double now_sec = wTime::GetModelTime();
+    handleModelTimeRewind(now_sec);
+
+    const std::string_view csv(msg.message.c_str(), msg.message.size());
+    const ObjectID node_id = it->second.node_id;
+    dispatchInboundMessage(node_id, channel, msg.senderID, csv);
+    recordRecentRxDedup(node_id, channel, msg.senderID, csv, current_model_time_);
 }
 
 }  // namespace dcs_bridge

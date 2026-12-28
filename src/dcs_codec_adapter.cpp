@@ -857,18 +857,35 @@ bool DcsCodecAdapter::runCodecSelfTest(std::string& out_report) {
             out.sender_object_id == kSentinelObjectId &&
             out.target_track_number == expected_target_tn19 &&
             out.target_object_id == 0u;
+        TargetSorting in_no_tn = in;
+        in_no_tn.target_tn_octal5.clear();
+        const std::string csv_no_tn = formatTadilJ54(in_no_tn);
+        assignEdString(scratch_in_, csv_no_tn);
+        const bool parsed_no_tn = !csv_no_tn.empty() && TADIL_J::msgParser::parse(scratch_in_);
+        const int kind_no_tn =
+            parsed_no_tn ? TADIL_J::msgParser::getInt(static_cast<TADIL_J::DataElement>(1)) : -1;
+        VerifiedDataTargetSorting out_no_tn{};
+        const int unpack_no_tn_rc =
+            (parsed_no_tn && kind_no_tn == 54 && unpack_fn != nullptr)
+                ? unpack_fn(out_no_tn)
+                : -1;
+        const bool no_tn_ok =
+            parsed_no_tn && kind_no_tn == 54 && unpack_no_tn_rc > 0 &&
+            out_no_tn.target_track_number == ~0ull;
+
         std::ostringstream sub;
         sub << "L16.J54Probe(hasFn=" << (unpack_fn != nullptr)
             << ",kind=" << msg_kind << ",unpackRc=" << unpack_rc
-            << ",ok=" << j54_ok
+            << ",ok=" << j54_ok << ",noTnOk=" << no_tn_ok
             << ",active=" << out.active << ",env=" << out.environment
             << ",sTn=" << out.sender_track_number
             << ",tTn=" << out.target_track_number
+            << ",noTnVal=" << out_no_tn.target_track_number
             << ",sObj=" << out.sender_object_id
             << ",tObj=" << out.target_object_id
             << ",csv=\"" << csv << "\")";
         emitSubTest(sub.str());
-        all_ok = all_ok && j54_ok;
+        all_ok = all_ok && j54_ok && no_tn_ok;
     }
 
     self_test_passed_ = all_ok;
@@ -905,15 +922,17 @@ DecodedLink16 DcsCodecAdapter::decodeLink16(std::string_view csv, std::uint32_t 
 
     if (csv.starts_with("TADIL J,54,")) {
         const auto parsed = parseTadilJ54(csv);
+        if (!logged_first_j54_) {
+            logged_first_j54_ = true;
+            std::ostringstream oss;
+            oss << "First live TADIL J,54 sender=" << sender_id
+                << " parsed_ok=" << (parsed.has_value() ? 1 : 0)
+                << " csv=" << csv;
+            emitLog(oss.str());
+        }
         if (parsed.has_value()) {
             out.kind = DecodedLink16::Kind::TargetSorting;
             out.sorting = *parsed;
-            if (!logged_first_j54_) {
-                logged_first_j54_ = true;
-                std::ostringstream oss;
-                oss << "First live TADIL J,54 sender=" << sender_id << " csv=" << csv;
-                emitLog(oss.str());
-            }
         }
         return out;
     }
@@ -963,6 +982,7 @@ DecodedLink16 DcsCodecAdapter::decodeLink16(std::string_view csv, std::uint32_t 
         out.ppli.speed_kt = ppli.motion.speed_knots;
         out.ppli.callsign = extractL16Callsign(ppli);
         out.ppli.object_id = (ppli.motion.object_id != 0u) ? ppli.motion.object_id : sender_id;
+        out.ppli.is_c2 = ppli.field6;
         if (!logged_first_j16_) {
             logged_first_j16_ = true;
             std::ostringstream oss;
@@ -1340,6 +1360,7 @@ std::string DcsCodecAdapter::encodeL16AirPpli(const AirPpli& ppli) {
     data.motion.object_id = ppli.object_id;
     populateL16Callsign(data, ppli.callsign);
     data.track_number = static_cast<std::uint64_t>(octal15ToL16Tn19(*stn));
+    data.field6 = ppli.is_c2;
 
     assignEdString(scratch_out_, "");
     if (TADIL_J::msgPacker::packAirPPLI(data, scratch_out_) <= 0) {
