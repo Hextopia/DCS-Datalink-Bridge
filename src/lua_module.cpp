@@ -436,6 +436,26 @@ int l_debug_get_nodes(lua_State* L) {
     }
 }
 
+int l_drain_logs(lua_State* L) {
+    if (!dcs_bridge::hasBufferedDcsLogs()) {
+        return 0;
+    }
+    try {
+        const auto lines = dcs_bridge::drainDcsLogs();
+        if (lines.empty()) {
+            return 0;
+        }
+        lua_createtable(L, static_cast<int>(lines.size()), 0);
+        for (std::size_t i = 0u; i < lines.size(); ++i) {
+            lua_pushstring(L, lines[i].c_str());
+            lua_rawseti(L, -2, static_cast<int>(i + 1u));
+        }
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
 void registerFn(lua_State* L, const char* name, lua_CFunction fn) {
     lua_pushcclosure(L, fn, 0);
     lua_setfield(L, -2, name);
@@ -445,7 +465,7 @@ void registerFn(lua_State* L, const char* name, lua_CFunction fn) {
 
 extern "C" __declspec(dllexport) int luaopen_DatalinkBridge(lua_State* L) {
     dcs::pinCurrentModule(reinterpret_cast<const void*>(&luaopen_DatalinkBridge));
-    lua_createtable(L, 0, 11);
+    lua_createtable(L, 0, 12);
     registerFn(L, "on_mission_start", &l_on_mission_start);
     registerFn(L, "on_mission_stop", &l_on_mission_stop);
     registerFn(L, "sync_bacn_units", &l_sync_bacn_units);
@@ -453,6 +473,7 @@ extern "C" __declspec(dllexport) int luaopen_DatalinkBridge(lua_State* L) {
     registerFn(L, "step", &l_step);
     registerFn(L, "configure", &l_configure);
     registerFn(L, "get_stats", &l_get_stats);
+    registerFn(L, "drain_logs", &l_drain_logs);
     registerFn(L, "debug_inject_rx", &l_debug_inject_rx);
     registerFn(L, "debug_drain_captured_rx", &l_debug_drain_captured_rx);
     registerFn(L, "debug_drain_captured_tx", &l_debug_drain_captured_tx);

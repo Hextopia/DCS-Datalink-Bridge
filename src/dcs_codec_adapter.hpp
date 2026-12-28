@@ -8,10 +8,13 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace dcs_bridge {
 
 void dcsLog(std::string_view message) noexcept;
+bool hasBufferedDcsLogs() noexcept;
+std::vector<std::string> drainDcsLogs();
 
 class DcsCodecAdapter : public IDatalinkCodec {
 public:

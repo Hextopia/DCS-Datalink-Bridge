@@ -326,6 +326,21 @@ local function get_model_time()
     return 0.0
 end
 
+local function flush_bridge_logs()
+    if type(DatalinkBridge.drain_logs) ~= "function" then
+        return
+    end
+    local ok, lines = pcall(DatalinkBridge.drain_logs)
+    if not ok or type(lines) ~= "table" then
+        return
+    end
+    if type(net) == "table" and type(net.log) == "function" then
+        for i = 1, #lines do
+            net.log("[DatalinkBridge] " .. tostring(lines[i]))
+        end
+    end
+end
+
 local function handle_mission_hook_unavailable(reason)
     mission_hook_ok = false
     if not mission_hook_warned then
@@ -333,6 +348,7 @@ local function handle_mission_hook_unavailable(reason)
         log_warn("Mission event hook unavailable (" .. tostring(reason) .. "); notifying bridge DLL")
         if type(DatalinkBridge.notify_mission_hook_unavailable) == "function" then
             pcall(DatalinkBridge.notify_mission_hook_unavailable)
+            flush_bridge_logs()
         end
     end
 end
@@ -344,6 +360,7 @@ local function sync_cached_bacn_units(now)
     end
 
     local sync_ok, unattached = pcall(DatalinkBridge.sync_bacn_units, last_bacn_units)
+    flush_bridge_logs()
     if not sync_ok then
         log_warn("sync_bacn_units error: " .. tostring(unattached))
         needs_retry_sync = (#last_bacn_units > 0)
@@ -422,12 +439,14 @@ function callbacks.onSimulationStart()
     last_step_err_log_time = -1.0
 
     local cfg_ok, cfg_err = pcall(DatalinkBridge.configure, CONFIG)
+    flush_bridge_logs()
     if not cfg_ok then
         log_warn("configure error: " .. tostring(cfg_err))
     end
 
     local is_mp = is_multiplayer_session()
     local start_ok, start_err = pcall(DatalinkBridge.on_mission_start, is_mp)
+    flush_bridge_logs()
     if not start_ok then
         log_warn("on_mission_start error: " .. tostring(start_err))
         return
@@ -456,6 +475,7 @@ function callbacks.onSimulationFrame()
     end
 
     local step_ok, step_err = pcall(DatalinkBridge.step)
+    flush_bridge_logs()
     if not step_ok then
         if last_step_err_log_time < 0.0 or now < last_step_err_log_time or (now - last_step_err_log_time) >= STEP_ERR_LOG_INTERVAL_SEC then
             last_step_err_log_time = now
@@ -482,6 +502,7 @@ function callbacks.onSimulationStop()
     end
 
     local stop_ok, stop_err = pcall(DatalinkBridge.on_mission_stop)
+    flush_bridge_logs()
     if not stop_ok then
         log_warn("on_mission_stop error: " .. tostring(stop_err))
     end

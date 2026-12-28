@@ -5,17 +5,18 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <system_error>
 #include <vector>
-
-extern "C" __declspec(dllimport) void ed_log(const char* format, ...);
 
 class SADL_msgsPacker {
 public:
@@ -346,21 +347,52 @@ std::string extractL16Callsign(const TADIL_J::DataAirPPLI& ppli) {
 
 }  // namespace
 
+namespace {
+
+constexpr std::size_t kMaxBufferedDcsLogs = 256u;
+std::mutex g_log_mutex;
+std::deque<std::string> g_log_queue;
+std::atomic<bool> g_has_buffered_logs{false};
+
+}  // namespace
+
 void dcsLog(std::string_view message) noexcept {
-    if (GetModuleHandleW(L"edCore.dll") == nullptr || message.empty()) {
+    if (message.empty()) {
         return;
     }
-    std::size_t offset = 0u;
-    while (offset < message.size()) {
-        const std::size_t chunk_len = std::min(message.size() - offset, kMaxLogChars);
-        try {
-            std::string line(message.substr(offset, chunk_len));
-            ed_log("[DatalinkBridge] %s", line.c_str());
-        } catch (...) {
-            break;
+    try {
+        std::size_t offset = 0u;
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        while (offset < message.size()) {
+            const std::size_t chunk_len = std::min(message.size() - offset, kMaxLogChars);
+            while (g_log_queue.size() >= kMaxBufferedDcsLogs) {
+                g_log_queue.pop_front();
+            }
+            g_log_queue.emplace_back(message.substr(offset, chunk_len));
+            offset += chunk_len;
         }
-        offset += chunk_len;
+        g_has_buffered_logs.store(!g_log_queue.empty(), std::memory_order_release);
+    } catch (...) {
     }
+}
+
+bool hasBufferedDcsLogs() noexcept {
+    return g_has_buffered_logs.load(std::memory_order_acquire);
+}
+
+std::vector<std::string> drainDcsLogs() {
+    if (!hasBufferedDcsLogs()) {
+        return {};
+    }
+    std::vector<std::string> out;
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    out.reserve(g_log_queue.size());
+    while (!g_log_queue.empty()) {
+        out.push_back(std::move(g_log_queue.front()));
+        g_log_queue.pop_front();
+    }
+    g_has_buffered_logs.store(false, std::memory_order_release);
+    return out;
 }
 
 void DcsCodecAdapter::setLogSink(LogFn fn) noexcept {
