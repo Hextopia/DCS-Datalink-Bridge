@@ -25,12 +25,20 @@ public:
         const ModuleBounds& owner_bounds,
         bool owning_mode) noexcept;
 
-    void restore() noexcept;
+    bool hookAdditionalSlot(
+        void* target_fn,
+        void* detour_fn,
+        void** out_orig_fn = nullptr) noexcept;
 
-    bool isInstalled() const noexcept;
-    bool isOwning() const noexcept;
-    void* originalFn() const noexcept;
-    std::size_t hookedSlot() const noexcept;
+    void restore() noexcept;
+    void abandon() noexcept;
+
+    bool isInstalled() const noexcept {
+        return obj_ != nullptr && orig_vftable_ != nullptr && !shadow_.empty();
+    }
+    bool isOwning() const noexcept { return isInstalled() && owning_; }
+    void* originalFn() const noexcept { return isInstalled() ? original_fn_ : nullptr; }
+    std::size_t hookedSlot() const noexcept { return isInstalled() ? hooked_slot_ : 0u; }
 
 private:
     void* obj_ = nullptr;

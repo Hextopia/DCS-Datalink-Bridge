@@ -14,6 +14,11 @@ struct ModuleBounds {
 
 ModuleBounds queryModuleBoundsForAddress(const void* addr) noexcept;
 
+bool isReadableMemory(const void* addr, std::size_t len) noexcept;
+bool isExecutableCodePointer(const void* addr) noexcept;
+
+void clearRttiCache() noexcept;
+
 bool hasMsvcRttiBase(
     const void* obj,
     const char* expected_mangled_type,

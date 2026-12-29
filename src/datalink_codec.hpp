@@ -10,6 +10,7 @@
 namespace dcs_bridge {
 
 std::string sanitizeCallsign(std::string_view raw);
+std::string sanitizeCallsignWithFallback(std::string_view raw, std::string_view fallback);
 bool isHostileOrUnknownIdentity(int identity) noexcept;
 int mapAirSpecificTypeToSadlPlatform(int air_specific_type) noexcept;
 
@@ -36,9 +37,15 @@ public:
 
     virtual std::string encodeL16AirPpli(const AirPpli& ppli) = 0;
     virtual std::string encodeL16AirTrack(const AirTrack& trk, std::uint32_t track_tn5,
-                                          int air_specific_type) = 0;
-    virtual std::string encodeL16PlatformStatus(const PlatformStatus& status) = 0;
-    virtual std::string encodeL16TargetSorting(const TargetSorting& sorting) = 0;
+                                          int air_specific_type) {
+        return formatTadilJ23(trk, track_tn5, air_specific_type);
+    }
+    virtual std::string encodeL16PlatformStatus(const PlatformStatus& status) {
+        return formatTadilJ60(status);
+    }
+    virtual std::string encodeL16TargetSorting(const TargetSorting& sorting) {
+        return formatTadilJ54(sorting);
+    }
 };
 
 }  // namespace dcs_bridge

@@ -1,57 +1,62 @@
 param(
-    [string]$SavedGamesPath = (Join-Path $env:USERPROFILE "Saved Games\DCS"),
+    [string]$SavedGamesPath = "",
     [switch]$DryRun
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$repoRoot = Split-Path -Parent $PSScriptRoot
-$dllCandidates = @(
-    (Join-Path $repoRoot "build\Release\DatalinkBridge.dll"),
-    (Join-Path $repoRoot "build\DatalinkBridge.dll")
+if (-not $SavedGamesPath) {
+    $sgRoot = Join-Path $env:USERPROFILE "Saved Games"
+    $SavedGamesPath = @("DCS.openbeta", "DCS", "DCS.dcs_serverrelease") |
+        ForEach-Object { Join-Path $sgRoot $_ } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+        Select-Object -First 1
+    if (-not $SavedGamesPath) { $SavedGamesPath = Join-Path $sgRoot "DCS" }
+}
+
+$scriptDir = $PSScriptRoot
+$parentDir = Split-Path -Parent $scriptDir
+$repoRoot = if ($parentDir) { $parentDir } else { $scriptDir }
+
+function Resolve-Artifact([string]$Label, [string[]]$Candidates) {
+    $hit = $Candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $hit) {
+        Write-Error ("$Label not found. Checked:`n  - " + ($Candidates -join "`n  - "))
+        exit 1
+    }
+    return $hit
+}
+
+$pairs = @(
+    @{
+        Label = "DatalinkBridge.dll"
+        Src = Resolve-Artifact "DatalinkBridge.dll" @(
+            (Join-Path $scriptDir "Mods\tech\DCS_Datalink_Bridge\bin\DatalinkBridge.dll"),
+            (Join-Path $repoRoot "build\Release\DatalinkBridge.dll"),
+            (Join-Path $repoRoot "build\DatalinkBridge.dll")
+        )
+        Dst = Join-Path $SavedGamesPath "Mods\tech\DCS_Datalink_Bridge\bin\DatalinkBridge.dll"
+    },
+    @{
+        Label = "DatalinkBridge-hook.lua"
+        Src = Resolve-Artifact "DatalinkBridge-hook.lua" @(
+            (Join-Path $scriptDir "Scripts\Hooks\DatalinkBridge-hook.lua"),
+            (Join-Path $repoRoot "Scripts\Hooks\DatalinkBridge-hook.lua")
+        )
+        Dst = Join-Path $SavedGamesPath "Scripts\Hooks\DatalinkBridge-hook.lua"
+    }
 )
 
-$dllSource = $null
-foreach ($candidate in $dllCandidates) {
-    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-        $dllSource = $candidate
-        break
-    }
-}
-
-if (-not $dllSource) {
-    Write-Error ("DatalinkBridge.dll not found. Checked:`n  - {0}`n  - {1}" -f $dllCandidates[0], $dllCandidates[1])
-    exit 1
-}
-
-$hookSource = Join-Path $repoRoot "Scripts\Hooks\DatalinkBridge-hook.lua"
-if (-not (Test-Path -LiteralPath $hookSource -PathType Leaf)) {
-    Write-Error ("Hook script not found: {0}" -f $hookSource)
-    exit 1
-}
-
-$dllDest = Join-Path $SavedGamesPath "Mods\tech\DCS_Datalink_Bridge\bin\DatalinkBridge.dll"
-$hookDest = Join-Path $SavedGamesPath "Scripts\Hooks\DatalinkBridge-hook.lua"
-
 if ($DryRun) {
-    Write-Host "[DryRun] DLL source:  $dllSource"
-    Write-Host "[DryRun] DLL dest:    $dllDest"
-    Write-Host "[DryRun] Hook source: $hookSource"
-    Write-Host "[DryRun] Hook dest:   $hookDest"
+    Write-Host "[DryRun] Target: $SavedGamesPath"
+    foreach ($p in $pairs) { Write-Host "[DryRun] $($p.Label): $($p.Src) -> $($p.Dst)" }
     Write-Host "[DryRun] No files copied."
     exit 0
 }
-
-$dllDir = Split-Path -Parent $dllDest
-$hookDir = Split-Path -Parent $hookDest
-
-New-Item -ItemType Directory -Path $dllDir -Force | Out-Null
-New-Item -ItemType Directory -Path $hookDir -Force | Out-Null
-
-Copy-Item -LiteralPath $dllSource -Destination $dllDest -Force
-Copy-Item -LiteralPath $hookSource -Destination $hookDest -Force
-
-Write-Host "[Installed] $dllSource -> $dllDest"
-Write-Host "[Installed] $hookSource -> $hookDest"
+foreach ($p in $pairs) {
+    New-Item -ItemType Directory -Path (Split-Path -Parent $p.Dst) -Force | Out-Null
+    Copy-Item -LiteralPath $p.Src -Destination $p.Dst -Force
+    Write-Host "[Installed] $($p.Src) -> $($p.Dst)"
+}
 exit 0

@@ -28,6 +28,9 @@ public:
     bool runCodecSelfTest(std::string& out_report);
     bool selfTestPassed() const noexcept { return self_test_passed_; }
 
+    void assignEdString(ed::string& dst, std::string_view value) noexcept;
+    void resetEdString(ed::string& dst) noexcept;
+
     DecodedLink16 decodeLink16(std::string_view csv, std::uint32_t sender_id) override;
     DecodedSadl decodeSadl(std::string_view csv, std::uint32_t sender_id) override;
 
@@ -35,14 +38,21 @@ public:
     std::string encodeSadlGroundPpli(const GroundMarker& marker) override;
     std::string encodeSadlAirTrack(const AirTrack& trk) override;
     std::string encodeSadlMiniSpi(const MiniSpi& spi) override;
-
     std::string encodeL16AirPpli(const AirPpli& ppli) override;
-    std::string encodeL16AirTrack(const AirTrack& trk, std::uint32_t track_tn5,
-                                  int air_specific_type) override;
-    std::string encodeL16PlatformStatus(const PlatformStatus& status) override;
-    std::string encodeL16TargetSorting(const TargetSorting& sorting) override;
 
 private:
+    using EdFormatFn = ed::string*(__cdecl*)(ed::string*, const char*, ...);
+
+    enum SadlMsg : std::size_t {
+        kSadlJ2_2 = 0,
+        kSadlJ3_2 = 1,
+        kSadlK05_01 = 2,
+        kSadlJ12_6 = 3,
+        kSadlJ3_5 = 4,
+        kSadlJ12_0 = 5,
+        kSadlMsgCount = 6,
+    };
+
     struct SadlFieldMap {
         bool valid = false;
         int col_count = 0;
@@ -58,30 +68,17 @@ private:
         int callsign = -1;
     };
 
-    void assignEdString(ed::string& dst, std::string_view value) noexcept;
-    void resetEdString(ed::string& dst) noexcept;
-    void ensureScratchFresh() noexcept;
     void emitLog(std::string_view message) const noexcept;
+    template <typename... Args>
+    void logFirstOnce(std::uint16_t bit, const char* fmt, Args... args) noexcept;
 
     LogFn log_sink_ = nullptr;
     HMODULE cached_edcore_ = nullptr;
     HMODULE cached_wradio_ = nullptr;
+    EdFormatFn ed_format_fn_ = nullptr;
     bool self_test_passed_ = false;
-    bool logged_first_j16_ = false;
-    bool logged_first_j23_ = false;
-    bool logged_first_j54_ = false;
-    bool logged_first_j60_ = false;
-    bool logged_first_j91_ = false;
-    bool logged_first_sadl_j2_2_ = false;
-    bool logged_first_sadl_k05_01_ = false;
-    bool logged_first_sadl_j12_6_ = false;
-
-    SadlFieldMap j2_2_map_{};
-    SadlFieldMap j3_2_map_{};
-    SadlFieldMap j3_5_map_{};
-    SadlFieldMap k05_01_map_{};
-    SadlFieldMap j12_0_map_{};
-    SadlFieldMap j12_6_map_{};
+    std::uint16_t logged_first_mask_ = 0u;
+    std::array<SadlFieldMap, kSadlMsgCount> sadl_maps_{};
 
     // Reused ed::string buffers prevent leaking edCore-allocated heap buffers,
     // because dcs_sdk_abi.hpp's ed::string destructor is intentionally a no-op.
@@ -89,7 +86,6 @@ private:
     ed::string scratch_out_{};
     ed::string scratch_arg0_{};
     ed::string scratch_arg1_{};
-    ed::string scratch_arg2_{};
 };
 
 }  // namespace dcs_bridge

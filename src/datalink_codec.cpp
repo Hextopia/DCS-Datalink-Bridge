@@ -1,14 +1,12 @@
 #include "datalink_codec.hpp"
 
+#include "csv_utils.hpp"
 #include "octal_mapper.hpp"
 
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <cstddef>
-#include <cstdio>
 #include <limits>
-#include <system_error>
 
 namespace dcs_bridge {
 namespace {
@@ -30,79 +28,9 @@ double normalizeSignedZero(double value, double scale) noexcept {
     return value;
 }
 
-template <std::size_t N>
-bool splitExactColumns(std::string_view csv, std::array<std::string_view, N>& out_cols) noexcept {
-    if (csv.empty()) {
-        return false;
-    }
-
-    std::size_t pos = 0u;
-    for (std::size_t i = 0u; i < N; ++i) {
-        const std::size_t comma = csv.find(',', pos);
-        if (i + 1u < N) {
-            if (comma == std::string_view::npos) {
-                return false;
-            }
-            out_cols[i] = csv.substr(pos, comma - pos);
-            pos = comma + 1u;
-        } else {
-            if (comma != std::string_view::npos) {
-                return false;
-            }
-            out_cols[i] = csv.substr(pos);
-        }
-    }
-    return true;
-}
-
-bool parseStrictInt(std::string_view token, int& out_value) noexcept {
-    if (token.empty()) {
-        return false;
-    }
-    int parsed = 0;
-    const char* const begin = token.data();
-    const char* const end = begin + token.size();
-    const auto res = std::from_chars(begin, end, parsed);
-    if (res.ec != std::errc{} || res.ptr != end) {
-        return false;
-    }
-    out_value = parsed;
-    return true;
-}
-
-bool parseStrictUint32(std::string_view token, std::uint32_t& out_value) noexcept {
-    if (token.empty()) {
-        return false;
-    }
-    std::uint32_t parsed = 0u;
-    const char* const begin = token.data();
-    const char* const end = begin + token.size();
-    const auto res = std::from_chars(begin, end, parsed);
-    if (res.ec != std::errc{} || res.ptr != end) {
-        return false;
-    }
-    out_value = parsed;
-    return true;
-}
-
-bool parseSignedInt64(std::string_view token, std::int64_t& out_value) noexcept {
-    if (token.empty()) {
-        return false;
-    }
-    std::int64_t parsed = 0;
-    const char* const begin = token.data();
-    const char* const end = begin + token.size();
-    const auto res = std::from_chars(begin, end, parsed);
-    if (res.ec != std::errc{} || res.ptr != end) {
-        return false;
-    }
-    out_value = parsed;
-    return true;
-}
-
 bool parseItoaUint32(std::string_view token, std::uint32_t& out_value) noexcept {
     std::int64_t v = 0;
-    if (!parseSignedInt64(token, v)) {
+    if (!parseStrictIntegral(token, v)) {
         return false;
     }
     if (v < static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::min()) ||
@@ -115,45 +43,23 @@ bool parseItoaUint32(std::string_view token, std::uint32_t& out_value) noexcept 
     return true;
 }
 
-bool parseStrictFiniteDouble(std::string_view token, double& out_value) noexcept {
-    if (token.empty()) {
-        return false;
-    }
-    double parsed = 0.0;
-    const char* const begin = token.data();
-    const char* const end = begin + token.size();
-    const auto res = std::from_chars(begin, end, parsed);
-    if (res.ec != std::errc{} || res.ptr != end || !std::isfinite(parsed)) {
-        return false;
-    }
-    out_value = parsed;
-    return true;
+template <std::size_t N>
+bool splitTadilJ(std::string_view csv, std::string_view kind_str,
+                 std::array<std::string_view, N>& cols) noexcept {
+    return splitExactColumns(csv, cols) && cols[0] == "TADIL J" && cols[1] == kind_str;
 }
 
-template <typename... Args>
-std::string formatCsv(const char* fmt, Args... args) {
-    char stack_buf[256];
-    const int needed = std::snprintf(stack_buf, sizeof(stack_buf), fmt, args...);
-    if (needed < 0) {
-        return {};
+std::optional<std::uint32_t> parseWireTn19Octal5(std::string_view token) noexcept {
+    std::uint32_t raw_tn = 0u;
+    if (!parseStrictIntegral(token, raw_tn)) {
+        return std::nullopt;
     }
-    const auto len = static_cast<std::size_t>(needed);
-    if (len < sizeof(stack_buf)) {
-        return std::string(stack_buf, len);
-    }
-
-    std::string out(len, '\0');
-    const int written = std::snprintf(out.data(), out.size() + 1u, fmt, args...);
-    if (written < 0) {
-        return {};
-    }
-    out.resize(static_cast<std::size_t>(written));
-    return out;
+    return l16Tn19ToOctal15(static_cast<std::uint64_t>(raw_tn));
 }
 
 }  // namespace
 
-std::string sanitizeCallsign(std::string_view raw) {
+std::string sanitizeCallsignWithFallback(std::string_view raw, std::string_view fallback) {
     std::string out;
     out.reserve(kMaxCallsignLen);
     for (char ch : raw) {
@@ -167,9 +73,13 @@ std::string sanitizeCallsign(std::string_view raw) {
         }
     }
     if (out.empty()) {
-        return "BACN";
+        return std::string(fallback.substr(0u, kMaxCallsignLen));
     }
     return out;
+}
+
+std::string sanitizeCallsign(std::string_view raw) {
+    return sanitizeCallsignWithFallback(raw, "BACN");
 }
 
 bool isHostileOrUnknownIdentity(int identity) noexcept {
@@ -223,7 +133,7 @@ std::string formatTadilJ23(const AirTrack& trk, std::uint32_t track_tn5, int air
     const double course_deg = normalizeSignedZero(trk.course_deg, 10.0);
     const double speed_kt = normalizeSignedZero(trk.speed_kt, 10.0);
 
-    return formatCsv("TADIL J,23,%u,%.0f,%d,%.6f,%.6f,%.1f,%.1f,1,7,%d,%u",
+    return formatStr("TADIL J,23,%u,%.0f,%d,%.6f,%.6f,%.1f,%.1f,1,7,%d,%u",
                      wire_tn19,
                      alt_ft,
                      trk.identity,
@@ -237,17 +147,10 @@ std::string formatTadilJ23(const AirTrack& trk, std::uint32_t track_tn5, int air
 
 std::optional<AirTrack> parseTadilJ23(std::string_view csv) {
     std::array<std::string_view, kJ23ColumnCount> cols{};
-    if (!splitExactColumns(csv, cols)) {
+    if (!splitTadilJ(csv, "23", cols)) {
         return std::nullopt;
     }
-    if (cols[0] != "TADIL J" || cols[1] != "23") {
-        return std::nullopt;
-    }
-    std::uint32_t raw_tn = 0u;
-    if (!parseStrictUint32(cols[2], raw_tn)) {
-        return std::nullopt;
-    }
-    const auto oct15 = l16Tn19ToOctal15(static_cast<std::uint64_t>(raw_tn));
+    const auto oct15 = parseWireTn19Octal5(cols[2]);
     if (!oct15.has_value()) {
         return std::nullopt;
     }
@@ -256,15 +159,15 @@ std::optional<AirTrack> parseTadilJ23(std::string_view csv) {
     int strength = 0;
     int quality = 0;
     if (!parseStrictFiniteDouble(cols[3], out.alt_ft) ||
-        !parseStrictInt(cols[4], out.identity) ||
+        !parseStrictIntegral(cols[4], out.identity) ||
         !parseStrictFiniteDouble(cols[5], out.lat_deg) ||
         !parseStrictFiniteDouble(cols[6], out.lon_deg) ||
         !parseStrictFiniteDouble(cols[7], out.course_deg) ||
         !parseStrictFiniteDouble(cols[8], out.speed_kt) ||
-        !parseStrictInt(cols[9], strength) ||
-        !parseStrictInt(cols[10], quality) ||
-        !parseStrictInt(cols[11], out.air_specific_type) ||
-        !parseStrictUint32(cols[12], out.object_id)) {
+        !parseStrictIntegral(cols[9], strength) ||
+        !parseStrictIntegral(cols[10], quality) ||
+        !parseStrictIntegral(cols[11], out.air_specific_type) ||
+        !parseStrictIntegral(cols[12], out.object_id)) {
         return std::nullopt;
     }
 
@@ -280,7 +183,7 @@ std::string formatTadilJ60(const PlatformStatus& status) {
     }
 
     const std::uint32_t wire_stn19 = octal15ToL16Tn19(*stn15);
-    return formatCsv("TADIL J,60,%u,0,%d,%d,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0",
+    return formatStr("TADIL J,60,%u,0,%d,%d,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0",
                      wire_stn19,
                      status.fuel,
                      status.air_specific_type);
@@ -288,17 +191,10 @@ std::string formatTadilJ60(const PlatformStatus& status) {
 
 std::optional<PlatformStatus> parseTadilJ60(std::string_view csv) {
     std::array<std::string_view, kJ60ColumnCount> cols{};
-    if (!splitExactColumns(csv, cols)) {
+    if (!splitTadilJ(csv, "60", cols)) {
         return std::nullopt;
     }
-    if (cols[0] != "TADIL J" || cols[1] != "60") {
-        return std::nullopt;
-    }
-    std::uint32_t raw_stn = 0u;
-    if (!parseStrictUint32(cols[2], raw_stn)) {
-        return std::nullopt;
-    }
-    const auto oct15 = l16Tn19ToOctal15(static_cast<std::uint64_t>(raw_stn));
+    const auto oct15 = parseWireTn19Octal5(cols[2]);
     if (!oct15.has_value()) {
         return std::nullopt;
     }
@@ -306,7 +202,7 @@ std::optional<PlatformStatus> parseTadilJ60(std::string_view csv) {
     double fuel_dbl = 0.0;
     PlatformStatus out{};
     if (!parseStrictFiniteDouble(cols[4], fuel_dbl) ||
-        !parseStrictInt(cols[5], out.air_specific_type)) {
+        !parseStrictIntegral(cols[5], out.air_specific_type)) {
         return std::nullopt;
     }
     if (fuel_dbl < static_cast<double>(std::numeric_limits<int>::min()) ||
@@ -327,7 +223,12 @@ std::string formatTadilJ54(const TargetSorting& sorting) {
     const std::uint32_t wire_sender_stn19 = octal15ToL16Tn19(*sender_stn15);
 
     std::int64_t wire_target_tn = -1;
-    if (!sorting.target_tn_octal5.empty() && sorting.target_tn_octal5 != "00000") {
+    if (sorting.raw_target_tn_override.has_value()) {
+        if (*sorting.raw_target_tn_override < -1 || *sorting.raw_target_tn_override > 0x7FFFF) {
+            return {};
+        }
+        wire_target_tn = *sorting.raw_target_tn_override;
+    } else if (!sorting.target_tn_octal5.empty() && sorting.target_tn_octal5 != "00000") {
         const auto target_tn15 = parseOctal(sorting.target_tn_octal5, kTrackTnDigits);
         if (!target_tn15.has_value()) {
             return {};
@@ -348,9 +249,9 @@ std::string formatTadilJ54(const TargetSorting& sorting) {
     const double speed_kt = normalizeSignedZero(sorting.speed_kt, 10.0);
     const double alt_ft = normalizeSignedZero(sorting.alt_ft, 1.0);
 
-    return formatCsv(
+    return formatStr(
         "TADIL J,54,%d,%d,%.6f,%.6f,%lld,%.1f,%.1f,%.0f,%d,%d,%d,%d,%d,%u,%u,%u",
-        sorting.active ? 1 : 0,
+        static_cast<int>(sorting.mode),
         sorting.environment,
         lat_deg,
         lon_deg,
@@ -370,14 +271,11 @@ std::string formatTadilJ54(const TargetSorting& sorting) {
 
 std::optional<TargetSorting> parseTadilJ54(std::string_view csv) {
     std::array<std::string_view, kJ54ColumnCount> cols{};
-    if (!splitExactColumns(csv, cols)) {
-        return std::nullopt;
-    }
-    if (cols[0] != "TADIL J" || cols[1] != "54") {
+    if (!splitTadilJ(csv, "54", cols)) {
         return std::nullopt;
     }
 
-    int active_int = 0;
+    int mode_int = 0;
     std::int64_t raw_target_tn = 0;
     int air_spec = 0;
     int surf_spec = 0;
@@ -386,20 +284,20 @@ std::optional<TargetSorting> parseTadilJ54(std::string_view csv) {
     std::uint32_t raw_sender_stn = 0u;
 
     TargetSorting out{};
-    if (!parseStrictInt(cols[2], active_int) || (active_int != 0 && active_int != 1) ||
-        !parseStrictInt(cols[3], out.environment) ||
+    if (!parseStrictIntegral(cols[2], mode_int) || mode_int < 0 || mode_int > 255 ||
+        !parseStrictIntegral(cols[3], out.environment) ||
         !parseStrictFiniteDouble(cols[4], out.lat_deg) ||
         !parseStrictFiniteDouble(cols[5], out.lon_deg) ||
-        !parseSignedInt64(cols[6], raw_target_tn) ||
+        !parseStrictIntegral(cols[6], raw_target_tn) ||
         !parseStrictFiniteDouble(cols[7], out.course_deg) ||
         !parseStrictFiniteDouble(cols[8], out.speed_kt) ||
         !parseStrictFiniteDouble(cols[9], out.alt_ft) ||
-        !parseStrictInt(cols[10], out.identity) ||
-        !parseStrictInt(cols[11], air_spec) ||
-        !parseStrictInt(cols[12], surf_spec) ||
-        !parseStrictInt(cols[13], land_spec) ||
-        !parseStrictInt(cols[14], sub_spec) ||
-        !parseStrictUint32(cols[15], raw_sender_stn) ||
+        !parseStrictIntegral(cols[10], out.identity) ||
+        !parseStrictIntegral(cols[11], air_spec) ||
+        !parseStrictIntegral(cols[12], surf_spec) ||
+        !parseStrictIntegral(cols[13], land_spec) ||
+        !parseStrictIntegral(cols[14], sub_spec) ||
+        !parseStrictIntegral(cols[15], raw_sender_stn) ||
         !parseItoaUint32(cols[16], out.sender_object_id) ||
         !parseItoaUint32(cols[17], out.target_object_id)) {
         return std::nullopt;
@@ -422,7 +320,7 @@ std::optional<TargetSorting> parseTadilJ54(std::string_view csv) {
         out.target_tn_octal5 = formatOctal5(*target_oct15);
     }
 
-    out.active = (active_int == 1);
+    out.mode = static_cast<std::uint8_t>(mode_int);
     switch (out.environment) {
         case 1: out.specific_type = air_spec; break;
         case 2: out.specific_type = surf_spec; break;
