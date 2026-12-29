@@ -435,7 +435,6 @@ struct DcsBridgeRuntime::Impl : public IEntityLookup, public ITxSink {
     static constexpr double kBorrowUpgradeIntervalSec = 1.0;
     static constexpr double kNetSyncIntervalSec = 1.0;
     static constexpr double kMpSadlAdvIntervalSec = 4.0;
-    static constexpr double kFreqDedupTolHz = 2000.0;
     static constexpr std::size_t kMaxRxDedupEntries = 512u;
     static constexpr std::size_t kMaxMailTxDedupEntries = 256u;
 
@@ -1186,7 +1185,7 @@ struct DcsBridgeRuntime::Impl : public IEntityLookup, public ITxSink {
                 }
                 bool found = false;
                 for (int i = 0; i < existing_count; ++i) {
-                    if (std::abs(existing_freqs[i] - spec.freq_hz) <= kFreqDedupTolHz) {
+                    if (isSameDatalinkNetFreq(existing_freqs[i], spec.freq_hz)) {
                         found = true;
                         break;
                     }
@@ -1232,7 +1231,7 @@ struct DcsBridgeRuntime::Impl : public IEntityLookup, public ITxSink {
                 return;
             }
             for (const auto& existing : nets) {
-                if (std::abs(existing.freq_hz - freq_hz) <= kFreqDedupTolHz) return;
+                if (isSameDatalinkNetFreq(existing.freq_hz, freq_hz)) return;
             }
             nets.push_back(TransceiverSpec{freq_hz, bw_hz, mod});
             dcsLog(formatStr("Discovered %s net coal=%d freq=%lld bw=%lld mod=%d",
@@ -1243,10 +1242,21 @@ struct DcsBridgeRuntime::Impl : public IEntityLookup, public ITxSink {
         struct AnchorInfo {
             ObjectID object_id = 0u;
             int base_tr_count = 0;
+            std::array<double, kMaxChannelTransivers> base_freqs{};
         };
         std::array<AnchorInfo, 2> anchors{};
 
-        auto probeChannel = [&](void* mo, int coal, TxChannel ch) -> std::pair<bool, int> {
+        for (const auto& [nid, n] : nodes_) {
+            (void)nid;
+            if (isValidCoalition(n.coalition)) {
+                recordNet(nets_[coalIdx(n.coalition)][chIdx(TxChannel::Sadl)],
+                          n.coalition, TxChannel::Sadl, kSadlFreqHz, kSadlBwHz, 0);
+            }
+        }
+
+        auto probeChannel = [&](void* mo, int coal, TxChannel ch,
+                                std::array<double, kMaxChannelTransivers>* out_freqs = nullptr)
+                                -> std::pair<bool, int> {
             void* term = nullptr;
             void* wcomm = nullptr;
             bool is_net = false;
@@ -1258,8 +1268,10 @@ struct DcsBridgeRuntime::Impl : public IEntityLookup, public ITxSink {
             for (int idx = 0; idx < kMaxChannelTransivers; ++idx) {
                 void* tr = api_.comm_get_transiver(wcomm, idx);
                 if (tr == nullptr) break;
+                const double freq_hz = api_.tr_get_freq(tr);
+                if (out_freqs != nullptr) (*out_freqs)[static_cast<std::size_t>(idx)] = freq_hz;
                 ++tr_count;
-                recordNet(nets, coal, ch, api_.tr_get_freq(tr), api_.tr_get_bw(tr), api_.tr_get_mod(tr));
+                recordNet(nets, coal, ch, freq_hz, api_.tr_get_bw(tr), api_.tr_get_mod(tr));
             }
             return {is_net, tr_count};
         };
@@ -1268,10 +1280,11 @@ struct DcsBridgeRuntime::Impl : public IEntityLookup, public ITxSink {
             if (nodes_.contains(id) || !ce.has_pos || !isValidCoalition(ce.info.coalition)) continue;
             void* mo = findMovingObjectInBox(id, ce.x, ce.z, ce.y - 2000.0, ce.y + 2000.0, 2000.0);
             if (mo == nullptr) continue;
-            const auto [sadl_is_net, sadl_tr_count] = probeChannel(mo, ce.info.coalition, TxChannel::Sadl);
+            std::array<double, kMaxChannelTransivers> sadl_freqs{};
+            const auto [sadl_is_net, sadl_tr_count] = probeChannel(mo, ce.info.coalition, TxChannel::Sadl, &sadl_freqs);
             if (!sadl_is_net && !ce.info.is_player && sadl_tr_count > 0) {
                 AnchorInfo& anchor = anchors[coalIdx(ce.info.coalition)];
-                if (anchor.object_id == 0u) anchor = AnchorInfo{id, sadl_tr_count};
+                if (anchor.object_id == 0u) anchor = AnchorInfo{id, sadl_tr_count, sadl_freqs};
             }
             (void)probeChannel(mo, ce.info.coalition, TxChannel::Link16);
         }
@@ -1279,18 +1292,21 @@ struct DcsBridgeRuntime::Impl : public IEntityLookup, public ITxSink {
         mirrorNetsToChannelTerminals(TxChannel::Sadl);
         mirrorNetsToChannelTerminals(TxChannel::Link16);
 
-        // In MP, advertise non-422.75 MHz SADL nets to unmodded clients via an alive AI SADL anchor.
+        // In MP, advertise missing SADL nets (including 422.75 MHz) onto an alive AI SADL anchor.
         if (is_multiplayer_ && api_.send_dlnk_transceiver != nullptr && api_.send_dlnk_rx_bits != nullptr &&
             mp_sadl_adv_timer_.tryFire(now_sec, kMpSadlAdvIntervalSec)) {
             for (int coal : {kCoalitionBlue, kCoalitionRed}) {
                 const AnchorInfo& anchor = anchors[coalIdx(coal)];
                 const auto& nets = nets_[coalIdx(coal)][chIdx(TxChannel::Sadl)];
-                if (anchor.object_id == 0u || anchor.base_tr_count <= 0 || nets.size() <= 1u) continue;
+                if (anchor.object_id == 0u || anchor.base_tr_count <= 0 || nets.empty()) continue;
                 int next_idx = anchor.base_tr_count;
                 const float rx_sens_sq = static_cast<float>(kRxSensitivityVm * kRxSensitivityVm);
                 bool sent_any = false;
                 for (const auto& spec : nets) {
-                    if (std::abs(spec.freq_hz - kSadlFreqHz) <= kFreqDedupTolHz) continue;
+                    if (!shouldAdvertiseMpSadlFreq(spec.freq_hz, anchor.base_freqs.data(),
+                                                   static_cast<std::size_t>(anchor.base_tr_count))) {
+                        continue;
+                    }
                     if (next_idx >= kMaxChannelTransivers) break;
                     api_.send_dlnk_transceiver(
                         anchor.object_id, true, false,
@@ -1416,6 +1432,7 @@ struct DcsBridgeRuntime::Impl : public IEntityLookup, public ITxSink {
         core_.addOrUpdateNode(NodeDescriptor{
             node.object_id, node.coalition, is_air, node.slot, node.sanitized_callsign,
             lat_deg, lon_deg, pt.y * kMetersToFeet, computeCourseDeg(vel), speed_ms * kMsToKnots,
+            node.term(TxChannel::Link16).owned,
         });
         cacheEntityFromPointer(moving_obj, node.object_id, node.coalition, now_sec, std::nullopt);
     }

@@ -307,6 +307,23 @@ int l_configure(lua_State* L) {
         for (const auto& f : dcs_bridge::kDoubleConfigFields) readField(s, 1, f.name.data(), cfg.*(f.member));
         for (const auto& f : dcs_bridge::kIntConfigFields) readField(s, 1, f.name.data(), cfg.*(f.member));
         for (const auto& f : dcs_bridge::kBoolConfigFields) readField(s, 1, f.name.data(), cfg.*(f.member));
+        // Backward-compatible legacy *_flow* aliases (canonical *_feature* overrides if both present).
+        const auto readLegacyBool = [&](const char* old_key, bool& target, std::string_view new_key) {
+            lua_getfield(s, 1, new_key.data());
+            const bool has_new = (lua_type(s, -1) != 0);
+            luaPop(s, 1);
+            if (!has_new) readField(s, 1, old_key, target);
+        };
+        readLegacyBool("enable_flow1_l16_ppli_to_sadl", cfg.enable_feature1_l16_ppli_to_sadl, "enable_feature1_l16_ppli_to_sadl");
+        readLegacyBool("enable_flow2_l16_tracks_to_sadl", cfg.enable_feature2_l16_tracks_to_sadl, "enable_feature2_l16_tracks_to_sadl");
+        readLegacyBool("enable_flow3_l16_target_sorting_to_sadl", cfg.enable_feature3_l16_target_sorting_to_sadl, "enable_feature3_l16_target_sorting_to_sadl");
+        readLegacyBool("enable_flow4_sadl_ppli_to_l16", cfg.enable_feature4_sadl_ppli_to_l16, "enable_feature4_sadl_ppli_to_l16");
+        readLegacyBool("enable_flow5a_sadl_spi_to_l16", cfg.enable_feature5a_sadl_spi_to_l16, "enable_feature5a_sadl_spi_to_l16");
+        readLegacyBool("enable_flow5a_hostile_ground_to_l16", cfg.enable_feature5a_hostile_ground_to_l16, "enable_feature5a_hostile_ground_to_l16");
+        lua_getfield(s, 1, "prune_feature5b_player_threshold");
+        const bool has_new_prune = (lua_type(s, -1) != 0);
+        luaPop(s, 1);
+        if (!has_new_prune) readField(s, 1, "prune_flow5b_player_threshold", cfg.prune_feature5b_player_threshold);
         g_runtime.configure(cfg);
         return 0;
     });

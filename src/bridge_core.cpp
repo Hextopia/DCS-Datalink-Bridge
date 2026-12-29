@@ -427,8 +427,8 @@ struct BridgeCore::Impl {
     bool isFlow5bEnabled() const noexcept {
         if (!cfg_.bridge_friendly_ground_to_l16) return false;
         if (cfg_.adaptive_load_shedding && load_tier_ >= 1) return false;
-        return cfg_.prune_flow5b_player_threshold <= 0 ||
-               active_players_ < static_cast<std::uint32_t>(cfg_.prune_flow5b_player_threshold);
+        return cfg_.prune_feature5b_player_threshold <= 0 ||
+               active_players_ < static_cast<std::uint32_t>(cfg_.prune_feature5b_player_threshold);
     }
 
     void recordFlow5bDrop() noexcept {
@@ -802,9 +802,9 @@ struct BridgeCore::Impl {
         NodeState& node = node_it->second;
         ++stats_.rx_l16;
 
-        if ((!cfg_.enable_flow1_l16_ppli_to_sadl && csv.starts_with("TADIL J,16,")) ||
-            (!cfg_.enable_flow2_l16_tracks_to_sadl && csv.starts_with("TADIL J,23,")) ||
-            (!cfg_.enable_flow3_l16_target_sorting_to_sadl && csv.starts_with("TADIL J,54,"))) {
+        if ((!cfg_.enable_feature1_l16_ppli_to_sadl && csv.starts_with("TADIL J,16,")) ||
+            (!cfg_.enable_feature2_l16_tracks_to_sadl && csv.starts_with("TADIL J,23,")) ||
+            (!cfg_.enable_feature3_l16_target_sorting_to_sadl && csv.starts_with("TADIL J,54,"))) {
             ++stats_.dropped_flow_disabled;
             return;
         }
@@ -1187,9 +1187,9 @@ struct BridgeCore::Impl {
             recordFlow5bDrop();
             return;
         }
-        if ((!cfg_.enable_flow4_sadl_ppli_to_l16 && csv.starts_with("J2.2,")) ||
-            (!cfg_.enable_flow5a_sadl_spi_to_l16 && csv.starts_with("J12.6,")) ||
-            (!cfg_.enable_flow5a_hostile_ground_to_l16 &&
+        if ((!cfg_.enable_feature4_sadl_ppli_to_l16 && csv.starts_with("J2.2,")) ||
+            (!cfg_.enable_feature5a_sadl_spi_to_l16 && csv.starts_with("J12.6,")) ||
+            (!cfg_.enable_feature5a_hostile_ground_to_l16 &&
              (csv.starts_with("J3.5,") || csv.starts_with("J12.0,")))) {
             ++stats_.dropped_flow_disabled;
             return;
@@ -1363,8 +1363,8 @@ struct BridgeCore::Impl {
         if (src_tn4.has_value()) coal.echo.recordNativeSadlTn(*src_tn4);
 
         if (is_hostile) {
-            if ((marker.is_spi && !cfg_.enable_flow5a_sadl_spi_to_l16) ||
-                (!marker.is_spi && !cfg_.enable_flow5a_hostile_ground_to_l16)) {
+            if ((marker.is_spi && !cfg_.enable_feature5a_sadl_spi_to_l16) ||
+                (!marker.is_spi && !cfg_.enable_feature5a_hostile_ground_to_l16)) {
                 ++stats_.dropped_flow_disabled;
                 return;
             }
@@ -1502,9 +1502,9 @@ struct BridgeCore::Impl {
             !self_info->is_player && self_info->is_awacs && self_info->has_link16 &&
             (now_sec - node.first_added_sec) < (kOwnshipSadlHoldSec - kCadenceEpsilonSec);
         const bool emit_l16_donor_heartbeat =
-            !node.is_awacs && self_info.has_value() &&
+            !node.is_awacs && node.desc.l16_owned && self_info.has_value() &&
             self_info->coalition == node.desc.coalition &&
-            !self_info->is_awacs && !self_info->has_link16 &&
+            !self_info->is_awacs &&
             flow5_sender_id == node.desc.object_id;
 
         const double crit_scale = cadenceScaleForTier(true);
@@ -1538,7 +1538,7 @@ struct BridgeCore::Impl {
                     cfg_.status_cadence_sec * non_crit_scale, node.desc.object_id,
                     TxChannel::Link16, node.desc.object_id, nullptr);
         }
-        if (cfg_.enable_flow1_l16_ppli_to_sadl) {
+        if (cfg_.enable_feature1_l16_ppli_to_sadl) {
             for (auto& [stn5, entry] : node.l16_pplis) {
                 if (entry.hold_for_dual_stack_check &&
                     (now_sec - entry.first_seen_sec) < (kDualStackHoldSec - kCadenceEpsilonSec)) {
@@ -1549,7 +1549,7 @@ struct BridgeCore::Impl {
                         TxChannel::Sadl, node.desc.object_id, &entry);
             }
         }
-        if (cfg_.enable_flow4_sadl_ppli_to_l16) {
+        if (cfg_.enable_feature4_sadl_ppli_to_l16) {
             for (auto& [sadl_tn4, entry] : node.sadl_pplis) {
                 const std::uint32_t sid =
                     (entry.ppli.object_id != 0u) ? entry.ppli.object_id : node.desc.object_id;
@@ -1564,7 +1564,7 @@ struct BridgeCore::Impl {
                 }
             }
         }
-        if (cfg_.enable_flow3_l16_target_sorting_to_sadl) {
+        if (cfg_.enable_feature3_l16_target_sorting_to_sadl) {
             for (std::size_t i = 0u; i < node.pending_mini_spi_clears.size(); ++i) {
                 tryPush(TxPriority::MiniSpiAndHostileGround, CandidateKind::Flow3MiniSpiClear, nullptr,
                         0.0, i, TxChannel::Sadl, node.desc.object_id, &node.pending_mini_spi_clears[i]);
@@ -1586,7 +1586,7 @@ struct BridgeCore::Impl {
                 }
             }
         }
-        if (cfg_.enable_flow5a_sadl_spi_to_l16) {
+        if (cfg_.enable_feature5a_sadl_spi_to_l16) {
             for (std::size_t i = 0u; i < node.pending_target_sorting_clears.size(); ++i) {
                 const auto& clear_ts = node.pending_target_sorting_clears[i];
                 const std::uint32_t sid =
@@ -1597,14 +1597,14 @@ struct BridgeCore::Impl {
         }
         for (auto& [stable_key, entry] : node.hostile_ground_markers) {
             const bool want_j23 =
-                (!entry.is_spi && cfg_.enable_flow5a_hostile_ground_to_l16) ||
-                (entry.is_spi && cfg_.enable_flow5a_sadl_spi_to_l16 && a10_spi_correlate_j23);
+                (!entry.is_spi && cfg_.enable_feature5a_hostile_ground_to_l16) ||
+                (entry.is_spi && cfg_.enable_feature5a_sadl_spi_to_l16 && a10_spi_correlate_j23);
             if (want_j23) {
                 tryPush(TxPriority::MiniSpiAndHostileGround, CandidateKind::Flow5aHostileGround,
                         &entry.last_tx_sec, cfg_.hostile_ground_cadence_sec * non_crit_scale,
                         stable_key, TxChannel::Link16, flow5_sender_id, &entry);
             }
-            if (entry.is_spi && cfg_.enable_flow5a_sadl_spi_to_l16) {
+            if (entry.is_spi && cfg_.enable_feature5a_sadl_spi_to_l16) {
                 if (const auto origin = resolveA10L16OriginForMarker(
                         node, coal, entry.source_sadl_tn4, entry.lead_sender_id, now_sec);
                     origin.has_value()) {
@@ -1615,7 +1615,7 @@ struct BridgeCore::Impl {
                 }
             }
         }
-        if (cfg_.enable_flow2_l16_tracks_to_sadl) {
+        if (cfg_.enable_feature2_l16_tracks_to_sadl) {
             for (auto& [track_key, entry] : node.l16_air_tracks) {
                 tryPush(TxPriority::AirContact, CandidateKind::Flow2SadlAirTrack, &entry.last_tx_sec,
                         cfg_.air_contact_cadence_sec * non_crit_scale, track_key,

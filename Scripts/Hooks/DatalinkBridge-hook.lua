@@ -29,12 +29,12 @@ local DEFAULT_CONFIG = {
     lock_field_index = -1,
     lock_field_mask = 0,
     enable_bridge = true,
-    enable_flow1_l16_ppli_to_sadl = true,
-    enable_flow2_l16_tracks_to_sadl = true,
-    enable_flow3_l16_target_sorting_to_sadl = true,
-    enable_flow4_sadl_ppli_to_l16 = true,
-    enable_flow5a_sadl_spi_to_l16 = true,
-    enable_flow5a_hostile_ground_to_l16 = true,
+    enable_feature1_l16_ppli_to_sadl = true,
+    enable_feature2_l16_tracks_to_sadl = true,
+    enable_feature3_l16_target_sorting_to_sadl = true,
+    enable_feature4_sadl_ppli_to_l16 = true,
+    enable_feature5a_sadl_spi_to_l16 = true,
+    enable_feature5a_hostile_ground_to_l16 = true,
     a10_spi_emit_j23_fallback = false,
     prevent_sadl_group_join = true,
     a10_spi_l16_sorting_env = 5,
@@ -45,11 +45,21 @@ local DEFAULT_CONFIG = {
     dedup_mp_mail_across_nodes = true,
     max_air_track_range_nm = 160.0,
     adaptive_load_shedding = true,
-    prune_flow5b_player_threshold = 12,
+    prune_feature5b_player_threshold = 12,
     degrade_tier1_player_threshold = 16,
     degrade_tier2_player_threshold = 32,
     step_budget_warn_us = 750,
     step_budget_crit_us = 1500,
+}
+
+local LEGACY_CONFIG_ALIASES = {
+    enable_flow1_l16_ppli_to_sadl = "enable_feature1_l16_ppli_to_sadl",
+    enable_flow2_l16_tracks_to_sadl = "enable_feature2_l16_tracks_to_sadl",
+    enable_flow3_l16_target_sorting_to_sadl = "enable_feature3_l16_target_sorting_to_sadl",
+    enable_flow4_sadl_ppli_to_l16 = "enable_feature4_sadl_ppli_to_l16",
+    enable_flow5a_sadl_spi_to_l16 = "enable_feature5a_sadl_spi_to_l16",
+    enable_flow5a_hostile_ground_to_l16 = "enable_feature5a_hostile_ground_to_l16",
+    prune_flow5b_player_threshold = "prune_feature5b_player_threshold",
 }
 
 local function clone_config(src)
@@ -59,7 +69,7 @@ local function clone_config(src)
 end
 
 local CONFIG = clone_config(DEFAULT_CONFIG)
-local BRIDGE_VERSION = "v1.2.0"
+local BRIDGE_VERSION = "v1.3.0"
 local POLL_INTERVAL_SEC, RETRY_SYNC_INTERVAL_SEC = 0.5, 2.0
 local STEP_ERR_LOG_INTERVAL_SEC, INSTALL_RETRY_INTERVAL_SEC = 5.0, 1.0
 local CONFIG_RELOAD_INTERVAL_SEC, MAX_INSTALL_ATTEMPTS = 10.0, 6
@@ -519,9 +529,16 @@ local function load_user_config_override(force)
     end
     local merged = clone_config(DEFAULT_CONFIG)
     for k, v in pairs(user_tbl) do
-        if DEFAULT_CONFIG[k] == nil then log_warn("Config override unknown key ignored: '" .. tostring(k) .. "'")
-        elseif type(v) ~= type(DEFAULT_CONFIG[k]) then log_warn("Config override type mismatch for '" .. tostring(k) .. "'")
-        else merged[k] = v end
+        local canonical = LEGACY_CONFIG_ALIASES[k] or k
+        if LEGACY_CONFIG_ALIASES[k] and user_tbl[canonical] ~= nil then
+            -- Canonical key takes precedence when both are present.
+        elseif DEFAULT_CONFIG[canonical] == nil then
+            log_warn("Config override unknown key ignored: '" .. tostring(k) .. "'")
+        elseif type(v) ~= type(DEFAULT_CONFIG[canonical]) then
+            log_warn("Config override type mismatch for '" .. tostring(k) .. "'")
+        else
+            merged[canonical] = v
+        end
     end
     CONFIG = merged
     log_info("Loaded user config override from " .. cfg_path)

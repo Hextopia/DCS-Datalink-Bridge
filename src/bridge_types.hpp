@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -48,6 +49,19 @@ inline constexpr int kSadlMiniSpiActionCreate = 4;
 inline constexpr int kSadlMiniSpiActionUpdate = 10;
 inline constexpr int kSadlMiniSpiActionCancel = 5;
 inline constexpr int kSadlMiniSpiEnvLand = 2;
+
+inline constexpr double kDatalinkNetFreqDedupTolHz = 0.5;
+inline bool isSameDatalinkNetFreq(double a_hz, double b_hz) noexcept {
+    return std::abs(a_hz - b_hz) <= kDatalinkNetFreqDedupTolHz;
+}
+inline bool shouldAdvertiseMpSadlFreq(double candidate_hz,
+                                      const double* anchor_base_freqs,
+                                      std::size_t anchor_base_count) noexcept {
+    for (std::size_t i = 0u; i < anchor_base_count; ++i) {
+        if (isSameDatalinkNetFreq(candidate_hz, anchor_base_freqs[i])) return false;
+    }
+    return true;
+}
 
 inline constexpr std::int64_t makeL16PointTn(std::uint32_t stn_or_unique12,
                                              std::uint32_t point_idx = 0u) noexcept {

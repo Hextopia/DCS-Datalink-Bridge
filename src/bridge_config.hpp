@@ -42,14 +42,14 @@ struct BridgeConfig {
     int lock_field_index = -1;
     std::uint32_t lock_field_mask = 0u;
 
-    // Per-flow pruning toggles
+    // Per-feature pruning toggles
     bool enable_bridge = true;
-    bool enable_flow1_l16_ppli_to_sadl = true;
-    bool enable_flow2_l16_tracks_to_sadl = true;
-    bool enable_flow3_l16_target_sorting_to_sadl = true;
-    bool enable_flow4_sadl_ppli_to_l16 = true;
-    bool enable_flow5a_sadl_spi_to_l16 = true;
-    bool enable_flow5a_hostile_ground_to_l16 = true;
+    bool enable_feature1_l16_ppli_to_sadl = true;
+    bool enable_feature2_l16_tracks_to_sadl = true;
+    bool enable_feature3_l16_target_sorting_to_sadl = true;
+    bool enable_feature4_sadl_ppli_to_l16 = true;
+    bool enable_feature5a_sadl_spi_to_l16 = true;
+    bool enable_feature5a_hostile_ground_to_l16 = true;
     bool a10_spi_emit_j23_fallback = false;
     bool prevent_sadl_group_join = true;
     int a10_spi_l16_sorting_env = 5;
@@ -64,7 +64,7 @@ struct BridgeConfig {
 
     // 3-tier adaptive graceful degradation
     bool adaptive_load_shedding = true;
-    int prune_flow5b_player_threshold = 12;
+    int prune_feature5b_player_threshold = 12;
     int degrade_tier1_player_threshold = 16;
     int degrade_tier2_player_threshold = 32;
     int step_budget_warn_us = 750;
@@ -106,7 +106,7 @@ inline constexpr std::array<ConfigFieldDesc<int>, 12> kIntConfigFields = {{
     {"max_active_bacn_nodes_per_coalition", &BridgeConfig::max_active_bacn_nodes_per_coalition, 1, 31},
     {"coalition_max_tx_msgs_per_sec", &BridgeConfig::coalition_max_tx_msgs_per_sec, 1, 500},
     {"coalition_max_tx_burst_per_tick", &BridgeConfig::coalition_max_tx_burst_per_tick, 1, 100},
-    {"prune_flow5b_player_threshold", &BridgeConfig::prune_flow5b_player_threshold, 0, 1000},
+    {"prune_feature5b_player_threshold", &BridgeConfig::prune_feature5b_player_threshold, 0, 1000},
     {"degrade_tier1_player_threshold", &BridgeConfig::degrade_tier1_player_threshold, 0, 1000},
     {"degrade_tier2_player_threshold", &BridgeConfig::degrade_tier2_player_threshold, 0, 1000},
     {"step_budget_warn_us", &BridgeConfig::step_budget_warn_us, 50, 50000},
@@ -122,12 +122,12 @@ inline constexpr std::array<BoolConfigFieldDesc, 19> kBoolConfigFields = {{
     {"j91_emits_mini_spi", &BridgeConfig::j91_emits_mini_spi},
     {"bridge_friendly_ground_to_l16", &BridgeConfig::bridge_friendly_ground_to_l16},
     {"enable_bridge", &BridgeConfig::enable_bridge},
-    {"enable_flow1_l16_ppli_to_sadl", &BridgeConfig::enable_flow1_l16_ppli_to_sadl},
-    {"enable_flow2_l16_tracks_to_sadl", &BridgeConfig::enable_flow2_l16_tracks_to_sadl},
-    {"enable_flow3_l16_target_sorting_to_sadl", &BridgeConfig::enable_flow3_l16_target_sorting_to_sadl},
-    {"enable_flow4_sadl_ppli_to_l16", &BridgeConfig::enable_flow4_sadl_ppli_to_l16},
-    {"enable_flow5a_sadl_spi_to_l16", &BridgeConfig::enable_flow5a_sadl_spi_to_l16},
-    {"enable_flow5a_hostile_ground_to_l16", &BridgeConfig::enable_flow5a_hostile_ground_to_l16},
+    {"enable_feature1_l16_ppli_to_sadl", &BridgeConfig::enable_feature1_l16_ppli_to_sadl},
+    {"enable_feature2_l16_tracks_to_sadl", &BridgeConfig::enable_feature2_l16_tracks_to_sadl},
+    {"enable_feature3_l16_target_sorting_to_sadl", &BridgeConfig::enable_feature3_l16_target_sorting_to_sadl},
+    {"enable_feature4_sadl_ppli_to_l16", &BridgeConfig::enable_feature4_sadl_ppli_to_l16},
+    {"enable_feature5a_sadl_spi_to_l16", &BridgeConfig::enable_feature5a_sadl_spi_to_l16},
+    {"enable_feature5a_hostile_ground_to_l16", &BridgeConfig::enable_feature5a_hostile_ground_to_l16},
     {"a10_spi_emit_j23_fallback", &BridgeConfig::a10_spi_emit_j23_fallback},
     {"prevent_sadl_group_join", &BridgeConfig::prevent_sadl_group_join},
     {"a10_spi_resolve_target_object", &BridgeConfig::a10_spi_resolve_target_object},
@@ -151,7 +151,19 @@ inline void clampConfigField(T& value, T min_value, T max_value) noexcept {
     value = std::clamp(value, min_value, max_value);
 }
 
+inline constexpr std::string_view resolveConfigKeyAlias(std::string_view key) noexcept {
+    if (key == "enable_flow1_l16_ppli_to_sadl") return "enable_feature1_l16_ppli_to_sadl";
+    if (key == "enable_flow2_l16_tracks_to_sadl") return "enable_feature2_l16_tracks_to_sadl";
+    if (key == "enable_flow3_l16_target_sorting_to_sadl") return "enable_feature3_l16_target_sorting_to_sadl";
+    if (key == "enable_flow4_sadl_ppli_to_l16") return "enable_feature4_sadl_ppli_to_l16";
+    if (key == "enable_flow5a_sadl_spi_to_l16") return "enable_feature5a_sadl_spi_to_l16";
+    if (key == "enable_flow5a_hostile_ground_to_l16") return "enable_feature5a_hostile_ground_to_l16";
+    if (key == "prune_flow5b_player_threshold") return "prune_feature5b_player_threshold";
+    return key;
+}
+
 inline bool isKnownConfigKey(std::string_view key) noexcept {
+    key = resolveConfigKeyAlias(key);
     if (key == "tag_token" || key == "mp_mail_fallback" ||
         key == "lock_field_index" || key == "lock_field_mask" ||
         key == "a10_spi_l16_sorting_env") {

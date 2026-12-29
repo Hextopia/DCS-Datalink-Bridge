@@ -45,6 +45,7 @@ struct NodeDescriptor {
     double alt_ft = 0.0;
     double course_deg = 0.0;
     double speed_kt = 0.0;
+    bool l16_owned = true;
 };
 
 class BridgeCore {
