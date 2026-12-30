@@ -151,18 +151,20 @@ def build_release(repo_root: Path, *, build_dir: Path, no_build: bool, overwrite
     shutil.copy2(dll_path, pkg_dir / "Mods" / "tech" / "DCS_Datalink_Bridge" / "bin" / "DatalinkBridge.dll")
     shutil.copy2(hook_path, pkg_dir / "Scripts" / "Hooks" / "DatalinkBridge-hook.lua")
     readme_text = _render_release_readme(version, package_name)
-    (pkg_dir / "README.md").write_text(readme_text, encoding="utf-8")
+    readme_path = pkg_dir / "README.md"
+    version_txt_path = pkg_dir / "VERSION.txt"
+    readme_path.write_text(readme_text, encoding="utf-8")
+    version_txt_path.write_text(f"{version}\n", encoding="utf-8")
 
     _write_ovgme_zip(pkg_dir, zip_path, package_name, version)
-    msi_builder.build_msi(
+    msi_builder.build_release_msi(
         version=version,
         dll_path=dll_path,
         hook_path=hook_path,
+        readme_path=readme_path,
+        version_txt_path=version_txt_path,
         ca_dll_path=ca_dll_path,
-        readme_text=readme_text,
         out_msi_path=msi_path,
-        changelog_path=repo_root / "CHANGELOG.md",
-        quick_start_path=repo_root / "quick_start.md",
     )
 
     return {

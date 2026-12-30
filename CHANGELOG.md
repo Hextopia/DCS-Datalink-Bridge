@@ -5,6 +5,14 @@ Versions follow `vMAJOR.MINOR.PATCH` (and `vMAJOR.MINOR.PATCH-rcN` for release c
 
 ---
 
+## [v1.3.1] — 2026-12-29
+
+### Fixed
+- **F/A-18C SA `0 kt` Hostile Ground `TADIL J,23` Visibility:** Kept `entry.resolved_target_object_id` exclusively on `TADIL J,54` (`buildA10SpiTargetSorting`) and set `entry.track.object_id = 0u` on `TADIL J,23` ground/SPI entries (`handleSadlGroundMarker`) so `FA18C.dll` no longer drops stationary `0 kt` hostile ground tracks.
+- **Verified F/A-18C `A-10C SPI → Link-16 TXDSG` Workflow & Showcase Image:** Confirmed in live DCS 2.9 that boxing `MEMB` (`PB 2`) on the bridged A-10C PPLI with `TXDSG` (`PB 17`) boxed causes `FA18C.dll` to render the native dashed `TADIL J,54` `TXDSG` line and target dot from the A-10C even with default `a10_spi_emit_j23_fallback = false`. Updated `docs/images/feature5a_sadl_spi_to_l16_fa18.png` and added cockpit subscription instructions for both F-16C (`DED TNDL` `40xxx`) and F/A-18C (`SA` `PB 2` `MEMB` + `PB 17` `TXDSG`) in `README.md` and `quick_start.md`.
+
+---
+
 ## [v1.3.0] — 2026-12-29
 
 ### Major Functional Changes

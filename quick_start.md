@@ -1,6 +1,6 @@
 # DCS Datalink Bridge — Quick Start & Configuration Guide
 
-**DCS Datalink Bridge** (`v1.3.0`) is a native C++20 **Link-16 ↔ SADL (BACN)** RF gateway for **DCS World 2.9 (`bin-mt` Win64)**. It bridges F-16C / F/A-18C and A-10C / A-10C II datalinks with authentic `wRadio.dll` RF line-of-sight and terrain masking.
+**DCS Datalink Bridge** (`v1.3.1`) is a native C++20 **Link-16 ↔ SADL (BACN)** RF gateway for **DCS World 2.9 (`bin-mt` Win64)**. It bridges F-16C / F/A-18C and A-10C / A-10C II datalinks with authentic `wRadio.dll` RF line-of-sight and terrain masking.
 
 > **Host / Singleplayer / Dedicated Server only.** Remote multiplayer clients do **not** install anything. Zero modifications are made to DCS `bin-mt\`, stock aircraft scripts, or `.miz` mission files.
 
@@ -8,27 +8,27 @@
 
 ## 1. Install (60 Seconds)
 
-Download **`DCS_Datalink_Bridge_v1.3.0.msi`** (recommended) or the OvGME-ready **`DCS_Datalink_Bridge_v1.3.0.zip`** from the [Releases](https://github.com/Hextopia/DCS-Datalink-Bridge/releases/latest) page.
+Download **`DCS_Datalink_Bridge_v1.3.1.msi`** (recommended) or the OvGME-ready **`DCS_Datalink_Bridge_v1.3.1.zip`** from the [Releases](https://github.com/Hextopia/DCS-Datalink-Bridge/releases/latest) page.
 
 ### Option A — Windows `.msi` Installer (Recommended)
-Double-click **`DCS_Datalink_Bridge_v1.3.0.msi`** to launch the setup wizard. It automatically detects your `Saved Games\DCS*` folder, provides a folder browser, and blocks accidental selection of the main DCS World installation.
+Double-click **`DCS_Datalink_Bridge_v1.3.1.msi`** to launch the setup wizard. It automatically detects your `Saved Games\DCS*` folder, provides a folder browser, and blocks accidental selection of the main DCS World installation.
 
 For dedicated servers or automated installs:
 ```powershell
 # Silent install (auto-detects Saved Games\DCS.openbeta / DCS / DCS.dcs_serverrelease)
-msiexec /i DCS_Datalink_Bridge_v1.3.0.msi /qn
+msiexec /i DCS_Datalink_Bridge_v1.3.1.msi /qn
 
 # Silent install to a specific Saved Games folder
-msiexec /i DCS_Datalink_Bridge_v1.3.0.msi INSTALLDIR="C:\Users\<You>\Saved Games\DCS.openbeta" /qn
+msiexec /i DCS_Datalink_Bridge_v1.3.1.msi INSTALLDIR="C:\Users\<You>\Saved Games\DCS.openbeta" /qn
 ```
 
 ### Option B — OvGME (Mod Manager)
 1. Configure your OvGME **Root folder** to point to your DCS **Saved Games** folder (`DCS`, `DCS.openbeta`, or your dedicated server `-w` profile). **Never** point OvGME at the main DCS World installation folder.
-2. Copy **`DCS_Datalink_Bridge_v1.3.0.zip`** directly into your OvGME **Mods folder** (do **not** extract it). The archive includes an explicit `DCS_Datalink_Bridge_v1.3.0/` root entry plus `VERSION.txt` and `README.txt` for native OvGME detection.
-3. Refresh OvGME and enable **`DCS_Datalink_Bridge_v1.3.0`**.
+2. Copy **`DCS_Datalink_Bridge_v1.3.1.zip`** directly into your OvGME **Mods folder** (do **not** extract it). The archive includes an explicit `DCS_Datalink_Bridge_v1.3.1/` root entry plus `VERSION.txt` and `README.txt` for native OvGME detection.
+3. Refresh OvGME and enable **`DCS_Datalink_Bridge_v1.3.1`**.
 
 ### Option C — Manual Drag & Drop
-Extract `DCS_Datalink_Bridge_v1.3.0.zip`, open the `DCS_Datalink_Bridge_v1.3.0\` subfolder, and copy its `Mods/` and `Scripts/` folders into your Saved Games DCS folder:
+Extract `DCS_Datalink_Bridge_v1.3.1.zip`, open the `DCS_Datalink_Bridge_v1.3.1\` subfolder, and copy its `Mods/` and `Scripts/` folders into your Saved Games DCS folder:
 ```text
 Saved Games\DCS*\
 ├── Mods\tech\DCS_Datalink_Bridge\bin\DatalinkBridge.dll
@@ -36,8 +36,8 @@ Saved Games\DCS*\
 ```
 
 ### Uninstall
-- **If installed via `.msi`:** Open **Windows Settings → Apps → Installed apps → DCS Datalink Bridge → Uninstall** (or run `msiexec /x DCS_Datalink_Bridge_v1.3.0.msi /qn`).
-- **If installed via OvGME:** Disable **`DCS_Datalink_Bridge_v1.3.0`** in OvGME.
+- **If installed via `.msi`:** Open **Windows Settings → Apps → Installed apps → DCS Datalink Bridge → Uninstall** (or run `msiexec /x DCS_Datalink_Bridge_v1.3.1.msi /qn`).
+- **If installed via OvGME:** Disable **`DCS_Datalink_Bridge_v1.3.1`** in OvGME.
 - **If installed manually:** Delete `Saved Games\DCS*\Scripts\Hooks\DatalinkBridge-hook.lua` and `Saved Games\DCS*\Mods\tech\DCS_Datalink_Bridge\`.
 
 ---
@@ -79,7 +79,10 @@ A-10C / A-10C II Air PPLIs (`SADL J2.2`) appear on both F-16C HSD and F/A-18C SA
 ![Feature 4 — SADL Air PPLIs to Link-16 (F/A-18C SA)](docs/images/feature4_sadl_ppli_to_l16_fa18.png)
 
 ### Feature 5a — A-10C SPI & Hostile Ground to Link-16 (`SADL → L16`)
-A-10C `J12.6` SPI designations appear as **`TADIL J,54` TXDSG with dashed ownership lines** from the A-10C on F-16C HSD, and hostile ground tracks (`J3.5`/`J12.0`) appear as `0 kt` `TADIL J,23` (optional `a10_spi_emit_j23_fallback = true`).
+A-10C `J12.6` SPI designations appear as **`TADIL J,54` `TXDSG` with dashed ownership lines** from the A-10C on **both** F-16C HSD and F/A-18C SA, and hostile ground tracks (`J3.5`/`J12.0`) appear as `0 kt` `TADIL J,23` (optional `a10_spi_emit_j23_fallback = true`).
+
+- **F-16C HSD:** Enter the bridged A-10C STN (`40xxx`, e.g., `40105` for SADL `0105`) on the DED `TNDL` page.
+- **F/A-18C SA:** Ensure `TXDSG` (`PB 17`) is boxed on the `SA` page, slew the TDC cursor over the bridged A-10C PPLI, and press `MEMB` (`PB 2`) to subscribe to its `TADIL J,54` `TXDSG` dashed line and target marker.
 
 **F-16C HSD**
 
@@ -87,7 +90,7 @@ A-10C `J12.6` SPI designations appear as **`TADIL J,54` TXDSG with dashed owners
 
 **F/A-18C SA**
 
-![Feature 5a — A-10C SPI to Link-16 (F/A-18C SA)](docs/images/feature5a_sadl_spi_to_l16_fa18.png)
+![Feature 5a — A-10C SPI to Link-16 TXDSG (F/A-18C SA)](docs/images/feature5a_sadl_spi_to_l16_fa18.png)
 
 ### Feature 5b — Friendly EPLRS Ground Units to Link-16 (`SADL → L16`, Opt-In)
 Optional relay of group-deduplicated friendly EPLRS ground leads (`K05.01` → `0 kt` `J,23`). Default `false` so friendly ground units do not consume fighter SA HAFU slots.
@@ -101,7 +104,7 @@ Optional relay of group-deduplicated friendly EPLRS ground leads (`K05.01` → `
 ![Feature 5b — Friendly EPLRS Ground Units to Link-16 (F/A-18C SA)](docs/images/feature5b_friendly_ground_to_l16_fa18.png)
 
 - **Verify in `Saved Games\DCS*\Logs\dcs.log`:**
-  - `[DatalinkBridge-hook] Loaded ...\DatalinkBridge.dll (v1.3.0)`
+  - `[DatalinkBridge-hook] Loaded ...\DatalinkBridge.dll (v1.3.1)`
   - `[DatalinkBridge] CodecSelfTest PASS`
   - `[DatalinkBridge] Borrowed existing ...` *(when using a stock `E-3A BACN`)*
 

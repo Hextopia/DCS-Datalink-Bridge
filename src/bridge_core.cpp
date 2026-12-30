@@ -1409,7 +1409,9 @@ struct BridgeCore::Impl {
                     ? entities_.lookupTargetObjectNear(node.desc.coalition, marker.lat_deg,
                                                        marker.lon_deg, marker.alt_ft)
                     : 0u;
-            entry.track.object_id = entry.resolved_target_object_id;
+            // Leave J,23 track.object_id at 0 so FA-18C SA never drops 0 kt ground tracks;
+            // TADIL J,54 still carries entry.resolved_target_object_id via buildA10SpiTargetSorting().
+            entry.track.object_id = 0u;
             return;
         }
 

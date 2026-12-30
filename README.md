@@ -3,7 +3,7 @@
 Native C++20 Hook-loaded **Link-16 ↔ SADL (`BACN`)** RF gateway for **DCS World 2.9.x (`bin-mt` Win64)**.
 
 > Looking to install, tag a unit, or tune settings? Start with **[`quick_start.md`](quick_start.md)** (single-page guide + all 47 config options).
-> See **[`CHANGELOG.md`](CHANGELOG.md)** for full `v1.3.0`, `v1.2.0`, `v1.1.0`, and `v1.0.0` release notes.
+> See **[`CHANGELOG.md`](CHANGELOG.md)** for full `v1.3.1`, `v1.3.0`, `v1.2.0`, `v1.1.0`, and `v1.0.0` release notes.
 
 Modeled on the USAF Battlefield Airborne Communications Node (**BACN**), any living non-player AI air or ground unit whose Mission Editor **unit name or group name** contains `BACN` (case-insensitive substring match) automatically bridges five bidirectional tactical features with authentic `wRadio.dll` RF line-of-sight and terrain masking.
 
@@ -40,7 +40,10 @@ Relays A-10C / A-10C II Air PPLI and platform status (`SADL J2.2` → `TADIL J,1
 ![Feature 4 — SADL Air PPLIs to Link-16 (F/A-18C SA)](docs/images/feature4_sadl_ppli_to_l16_fa18.png)
 
 ### Feature 5a — A-10C SPI & Hostile Ground to Link-16 (`SADL → L16`)
-Relays A-10C SPI (`J12.6` → `TADIL J,54` TXDSG with dashed ownership line from the A-10C on F-16C HSD; optional `0 kt` `J,23` fallback via `a10_spi_emit_j23_fallback = true`) and hostile ground tracks (`J3.5`, `J12.0` → `0 kt` hostile `TADIL J,23`). Stock DCS `FA18C.dll` does not render `_Donor_LineToTarget` for offboard ground-point `TADIL J,54`, so the F/A-18C SA displays the bridged A-10C donor PPLI.
+Relays A-10C SPI (`J12.6` → `TADIL J,54` `TXDSG` with dashed ownership line from the A-10C on **both** F-16C HSD and F/A-18C SA; optional `0 kt` `J,23` fallback via `a10_spi_emit_j23_fallback = true`) and hostile ground tracks (`J3.5`, `J12.0` → `0 kt` hostile `TADIL J,23`).
+
+- **F-16C HSD setup:** Enter the bridged A-10C STN (`40xxx`, e.g., `40105` for SADL `0105`) on the DED `TNDL` page.
+- **F/A-18C SA setup:** Ensure `TXDSG` (`PB 17`) is boxed on the `SA` page, slew the TDC cursor over the bridged A-10C PPLI, and press `MEMB` (`PB 2`) to display its `TADIL J,54` `TXDSG` dashed line and target marker.
 
 **F-16C HSD**
 
@@ -48,7 +51,7 @@ Relays A-10C SPI (`J12.6` → `TADIL J,54` TXDSG with dashed ownership line from
 
 **F/A-18C SA**
 
-![Feature 5a — A-10C SPI to Link-16 (F/A-18C SA)](docs/images/feature5a_sadl_spi_to_l16_fa18.png)
+![Feature 5a — A-10C SPI to Link-16 TXDSG (F/A-18C SA)](docs/images/feature5a_sadl_spi_to_l16_fa18.png)
 
 ### Feature 5b — Friendly EPLRS Ground Units to Link-16 (`SADL → L16`, Opt-In)
 Relays group-deduplicated friendly EPLRS ground leads (`K05.01` → `0 kt` friendly `TADIL J,23`, capped at `max_friendly_ground_groups = 16`). Disabled by default (`bridge_friendly_ground_to_l16 = false`) so ground units do not consume F/A-18C SA HAFU slots.
@@ -65,22 +68,22 @@ Relays group-deduplicated friendly EPLRS ground leads (`K05.01` → `0 kt` frien
 
 ## Quick Install
 
-Download **`DCS_Datalink_Bridge_v1.3.0.msi`** (recommended) or the OvGME-ready **`DCS_Datalink_Bridge_v1.3.0.zip`** from [Releases](https://github.com/Hextopia/DCS-Datalink-Bridge/releases/latest).
+Download **`DCS_Datalink_Bridge_v1.3.1.msi`** (recommended) or the OvGME-ready **`DCS_Datalink_Bridge_v1.3.1.zip`** from [Releases](https://github.com/Hextopia/DCS-Datalink-Bridge/releases/latest).
 
 ### Option A — Windows `.msi` Installer (Recommended)
-Double-click **`DCS_Datalink_Bridge_v1.3.0.msi`** (per-user, no admin prompt required), or run silently for dedicated servers:
+Double-click **`DCS_Datalink_Bridge_v1.3.1.msi`** (per-user, no admin prompt required), or run silently for dedicated servers:
 
 ```powershell
-msiexec /i DCS_Datalink_Bridge_v1.3.0.msi /qn
+msiexec /i DCS_Datalink_Bridge_v1.3.1.msi /qn
 ```
 
 ### Option B — OvGME (Mod Manager)
 1. Point OvGME's **Root folder** at your DCS **Saved Games** folder (`Saved Games\DCS\`, `DCS.openbeta\`, or your dedicated server `-w` profile). **Never** point OvGME at the main DCS World installation.
-2. Drop **`DCS_Datalink_Bridge_v1.3.0.zip`** into your OvGME **Mods folder** (do **not** extract it).
-3. Refresh OvGME and enable **`DCS_Datalink_Bridge_v1.3.0`**.
+2. Drop **`DCS_Datalink_Bridge_v1.3.1.zip`** into your OvGME **Mods folder** (do **not** extract it).
+3. Refresh OvGME and enable **`DCS_Datalink_Bridge_v1.3.1`**.
 
 ### Option C — Manual Drag & Drop
-Extract `DCS_Datalink_Bridge_v1.3.0.zip`, open the `DCS_Datalink_Bridge_v1.3.0\` subfolder, and copy its `Mods` and `Scripts` folders into your DCS Saved Games directory.
+Extract `DCS_Datalink_Bridge_v1.3.1.zip`, open the `DCS_Datalink_Bridge_v1.3.1\` subfolder, and copy its `Mods` and `Scripts` folders into your DCS Saved Games directory.
 
 See **[`quick_start.md`](quick_start.md)** for Mission Editor setup, all 47 hot-reloadable `Config\DatalinkBridge.lua` options, and troubleshooting.
 
