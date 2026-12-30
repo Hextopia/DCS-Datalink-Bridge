@@ -1,41 +1,18 @@
 LIBRARY "lua.dll"
 EXPORTS
-    luaL_checkinteger
-    luaL_checklstring
-    luaL_loadfile
-    luaL_loadstring
-    luaL_newstate
-    luaL_openlibs
-    luaL_register
-    lua_close
     lua_createtable
-    lua_error
     lua_getfield
-    lua_getmetatable
-    lua_gettable
     lua_gettop
-    lua_isnumber
-    lua_isstring
-    lua_isuserdata
-    lua_newuserdata
     lua_next
-    lua_pcall
     lua_pushboolean
     lua_pushcclosure
-    lua_pushinteger
-    lua_pushlightuserdata
     lua_pushnil
     lua_pushnumber
     lua_pushstring
-    lua_pushvalue
     lua_rawseti
     lua_setfield
-    lua_setmetatable
-    lua_settable
     lua_settop
     lua_toboolean
-    lua_tointeger
     lua_tolstring
     lua_tonumber
-    lua_touserdata
     lua_type

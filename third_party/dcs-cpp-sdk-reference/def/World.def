@@ -1,6 +1,3 @@
 LIBRARY "World.dll"
 EXPORTS
-    ?Cancel@wTime@@QEAAXXZ
-    ?GetAbsoluteModelTime@wTime@@SANXZ
     ?GetModelTime@wTime@@SANXZ
-    ?worldPluginManager@@3PEAVWorldPluginManager@@EA DATA

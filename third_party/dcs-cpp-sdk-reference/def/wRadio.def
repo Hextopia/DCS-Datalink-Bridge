@@ -1,87 +1,45 @@
 LIBRARY "wRadio.dll"
 EXPORTS
     ??0DlinkNetSendTransiverStatusCmn@@QEAA@W4DatalinkTypes@@V?$cPointerTemplate@VMovingObject@@@@@Z
-    ??0ReceiverDesc@@QEAA@AEBV?$basic_string@D@ed@@NNPEBVwRadioAntenna@@@Z
-    ??0TransmitterDesc@@QEAA@AEBV?$basic_string@D@ed@@NNPEBVwRadioAntenna@@@Z
     ??0wDatalinkCommunicator@@QEAA@V?$cPointerTemplate@VMovingObject@@@@IIPEAVIwTransiver@@W4DatalinkTypes@@PEAVNetSendTransiverStatus@0@@Z
-    ??0wMessageDatalink@@QEAA@AEBVSender@wMessage@@$$QEAUdatalink_msg@@@Z
-    ??0wMessageDatalink@@QEAA@AEBVSender@wMessage@@AEBUdatalink_msg@@@Z
     ??0wTransiverOwner@@QEAA@_N@Z
     ??1wDatalinkCommunicator@@UEAA@XZ
     ??1wTransiverOwner@@UEAA@XZ
-    ??5@YAAEAVStream@Mail@@AEAV01@AEAUdatalink_msg@@@Z
-    ??5Element@Sounder@@QEAAAEAV01@AEAVParentElement@1@@Z
-    ??_7wDatalinkCommunicator@@6B@ DATA
-    ??_7wMessage@@6B@ DATA
-    ??_7wMessageDatalink@@6B@ DATA
-    ??_7wNetDatalinkCommunicator@@6B@ DATA
-    ??_7wTransiverOwner@@6B@ DATA
-    ??_FwTransiverOwner@@QEAAXXZ
+    ?addTransiver@wCommunicator@@UEAAXPEAVIwTransiver@@@Z
     ?extract_FighterToFighterAirTrack@TADIL_J@@YAXAEBV?$basic_string@D@ed@@AEAUDataAirTrack@1@@Z
-    ?fieldIsNS@SADL_msgsParser@@SA?B_NH@Z
-    ?getById@wCommunicator@@SAPEAV1@I@Z
+    ?getBandWidth@wTransiver@@UEBANXZ
     ?getCommunicator@wDatalinkCommunicator@@UEAAAEAVwCommunicator@@XZ
+    ?getCommunicator@wNetDatalinkCommunicator@@UEAAAEAVwCommunicator@@XZ
     ?getDL_type@wDatalinkCommunicatorCmn@@QEBA?AW4DatalinkTypes@@XZ
-    ?getDbl@SADL_msgsParser@@SA?BNH@Z
-    ?getIdx@J12_0@SADL_msgsParser@@SAHH@Z
-    ?getIdx@J12_6@SADL_msgsParser@@SAHH@Z
-    ?getIdx@J2_0@SADL_msgsParser@@SAHH@Z
-    ?getIdx@J2_2@SADL_msgsParser@@SAHH@Z
-    ?getIdx@J3_2@SADL_msgsParser@@SAHH@Z
-    ?getIdx@J3_3@SADL_msgsParser@@SAHH@Z
-    ?getIdx@J3_5@SADL_msgsParser@@SAHH@Z
-    ?getIdx@K05_01@SADL_msgsParser@@SAHH@Z
-    ?getIdx@K05_19@SADL_msgsParser@@SAHH@Z
+    ?getFrequency@wTransiver@@UEBANXZ
     ?getInt@msgParser@TADIL_J@@SA?BHW4DataElement@2@@Z
-    ?getLastIdx@J12_0@SADL_msgsParser@@SAHXZ
-    ?getLastIdx@J12_6@SADL_msgsParser@@SAHXZ
-    ?getLastIdx@J2_0@SADL_msgsParser@@SAHXZ
-    ?getLastIdx@J2_2@SADL_msgsParser@@SAHXZ
-    ?getLastIdx@J3_2@SADL_msgsParser@@SAHXZ
-    ?getLastIdx@J3_3@SADL_msgsParser@@SAHXZ
-    ?getLastIdx@J3_5@SADL_msgsParser@@SAHXZ
-    ?getLastIdx@K05_01@SADL_msgsParser@@SAHXZ
-    ?getLastIdx@K05_19@SADL_msgsParser@@SAHXZ
-    ?getNoiseLevel@wRadioReceiver@@QEBANXZ
-    ?getPower@wRadioTransmitter@@QEBANXZ
-    ?getSignals@wRadioTransmitter@@QEBA_KXZ
-    ?getStr@SADL_msgsParser@@SAAEBV?$basic_string@D@ed@@H@Z
+    ?getModulation@wTransiver@@UEBA?AW4wModulation@@XZ
     ?getTransiver@wCommunicator@@QEBAPEAVIwTransiver@@H@Z
-    ?get_msgs_gueue@wDatalinkCommunicator@@UEAAAEAV?$list@Udatalink_msg@@V?$allocator@Udatalink_msg@@@ed@@@ed@@XZ
-    ?isReceiverOn@wTransiver@@UEBA_NXZ
-    ?pack9Liner@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@00NNN0NN0N0AEAV23@@Z
     ?packAirPPLI@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@HNNNNN0AEAV23@@Z
     ?packAirPPLI@msgPacker@TADIL_J@@SAHAEBUDataAirPPLI@2@AEAV?$basic_string@D@ed@@@Z
     ?packAirTrack@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@0HHHNNNNNAEAV23@@Z
     ?packGroundPPLI@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@HNNNNNAEAV23@@Z
-    ?packLandTrack@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@0HHHNNNNNAEAV23@@Z
     ?packMiniSPI@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@HHHHNNNAEAV23@@Z
-    ?packMissionAssignment@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@0NNNNNHAEAV23@@Z
-    ?packSurfaceTrack@SADL_msgsPacker@@SAHAEBV?$basic_string@D@ed@@0HHHNNNNNAEAV23@@Z
-    ?parse@SADL_msgsParser@@SA_NAEBV?$basic_string@D@ed@@@Z
     ?parse@msgParser@TADIL_J@@SA_NAEBV?$basic_string@D@ed@@@Z
     ?parseExtensionMessage@TADIL_J@@YA?AW4ExtensionMessage@1@AEBV?$basic_string@D@ed@@AEAV34@@Z
     ?receive_msg@wDatalinkCommunicator@@UEAAXAEBUdatalink_msg@@@Z
-    ?receive_msg@wNetDatalinkCommunicator@@UEAAXAEBUdatalink_msg@@@Z
+    ?removeTransiver@wCommunicator@@UEAAXPEAVIwTransiver@@@Z
+    ?sendAllTransceiversAsyncnet@wDatalinkCommunicator@@UEAAXH@Z
+    ?sendDlnkEnabledReceiversBits@wCommMail@@SAXIW4DatalinkTypes@@AEBV?$bitset@$0CA@@std@@H@Z
     ?sendDlnkMessage@wCommMail@@SAXIEAEBUdatalink_msg@@H@Z
-    ?sendMessage@wCommNet@@QEAAXAEBV?$Ptr@VwMessage@@UDefaultDeleter@ed@@@ed@@IW4RadioMessageEvent@@@Z
+    ?sendDlnkTransceiver@wCommMail@@SAXI_N0EEMMNMW4wModulation@@H@Z
     ?send_msg@wDatalinkCommunicator@@UEAAX$$QEAUdatalink_msg@@@Z
     ?send_msg@wDatalinkCommunicator@@UEAAXAEBUdatalink_msg@@@Z
-    ?send_msg@wNetDatalinkCommunicator@@UEAAX$$QEAUdatalink_msg@@@Z
-    ?send_msg@wNetDatalinkCommunicator@@UEAAXAEBUdatalink_msg@@@Z
     ?setBandWidth@wTransiver@@UEAAXN@Z
-    ?setBody@wTransiver@@UEAAXPEAVviObject@@@Z
     ?setDefaultTransceiversBits@wCommunicator@@UEAAXAEBV?$bitset@$0CA@@std@@@Z
     ?setDevices@wTransiver@@UEAAXNN@Z
     ?setEnabledReceiverBits@wDatalinkCommunicator@@UEAAXAEBV?$bitset@$0CA@@std@@@Z
     ?setExactFrequency@wTransiver@@UEAAXN@Z
-    ?setFrequency@wTransiver@@UEAAXN@Z
     ?setModulation@wTransiver@@UEAAXW4wModulation@@@Z
     ?setPosition@wTransiver@@UEAAXPEAVviObject@@@Z
     ?setReceiverOnOff@wTransiver@@UEAAX_N@Z
     ?setTransmitterOnOff@wTransiver@@UEAAX_N@Z
     ?setUseFrequencySelectivity@wTransiver@@UEAAX_N0@Z
     ?unpackAirPPLI@msgPacker@TADIL_J@@SAHAEAUDataAirPPLI@2@@Z
-    ?unpackAirTrack@msgPacker@TADIL_J@@SAHAEAUDataAirTrack@2@@Z
     ?unpackFreeText@msgPacker@TADIL_J@@SAHAEAV?$basic_string@D@ed@@@Z
     ?update@wTransiver@@UEAAXXZ

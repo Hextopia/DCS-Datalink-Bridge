@@ -3,7 +3,6 @@
 #include "bridge_config.hpp"
 #include "bridge_types.hpp"
 #include "datalink_codec.hpp"
-#include "octal_mapper.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -20,12 +19,7 @@ public:
     virtual ~IEntityLookup() = default;
     virtual std::optional<EntityInfo> lookupSender(std::uint32_t object_id, double lat_deg,
                                                    double lon_deg) = 0;
-    virtual std::uint32_t lookupTargetObjectNear(int /*friendly_coalition*/,
-                                                 double /*lat_deg*/,
-                                                 double /*lon_deg*/,
-                                                 double /*alt_ft*/) {
-        return 0u;
-    }
+    virtual std::uint32_t lookupTargetObjectNear(int, double, double, double) { return 0u; }
 };
 
 class ITxSink {
@@ -40,11 +34,8 @@ struct NodeDescriptor {
     bool is_air = false;
     std::size_t slot = 0;
     std::string callsign;
-    double lat_deg = 0.0;
-    double lon_deg = 0.0;
-    double alt_ft = 0.0;
-    double course_deg = 0.0;
-    double speed_kt = 0.0;
+    double lat_deg = 0.0, lon_deg = 0.0, alt_ft = 0.0;
+    double course_deg = 0.0, speed_kt = 0.0;
     bool l16_owned = true;
 };
 
@@ -54,7 +45,6 @@ public:
 
     BridgeCore(BridgeConfig cfg, IDatalinkCodec& codec, IEntityLookup& entities, ITxSink& sink);
     ~BridgeCore();
-
     BridgeCore(const BridgeCore&) = delete;
     BridgeCore& operator=(const BridgeCore&) = delete;
 
@@ -73,7 +63,6 @@ public:
     void step(double now_sec);
     const BridgeStats& stats() const noexcept;
     int currentLoadTier() const noexcept;
-
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

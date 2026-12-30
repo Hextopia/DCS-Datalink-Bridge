@@ -1,43 +1,13 @@
 LIBRARY "WorldGeneral.dll"
 EXPORTS
-    ??_7woSpot@@6BSuicide@@@ DATA
-    ??_7woSpot@@6BviObject@@@ DATA
     ?Coalition@MovingObject@@QEBA?BW4wcCoalitionName@@XZ
-    ?Flags@MovingObject@@QEBA?BVwsFlags@@XZ
     ?GetCoords@MapCoords@MapCoordsSpace@@SAXNNAEAN0@Z
     ?GetCoords@MapCoords@MapCoordsSpace@@SAXNNAEAVVec3d@osg@@@Z
     ?GetPoint@MovingObject@@UEAA?AVVec3d@osg@@XZ
-    ?GetPoint@woSpot@@UEAA?AVVec3d@osg@@XZ
-    ?HumanPtr@WorldManager@@QEAAPEAVMovingObject@@_N@Z
     ?ID_OF_Human@WorldManager@@QEAAIXZ
     ?IsDead@MovingObject@@UEBA_NXZ
-    ?IsFlag@MovingObject@@QEBA?B_NH@Z
     ?LatLon@MapCoords@MapCoordsSpace@@SAXNNAEAN0@Z
-    ?Position@MovingObject@@UEAAAEBV?$wPosition3@M@@XZ
-    ?Position@wRadioDevice@@UEBA?AV?$wPosition3@M@@XZ
-    ?State@MovingObject@@QEBA?BEXZ
-    ?Type@MovingObject@@QEBAAEBVwsType@@XZ
     ?VectorVelocity@MovingObject@@UEBAAEBVVec3f@osg@@XZ
-    ?create_laser_spot@woSpot@@SAPEAV1@IAEBVVec3d@osg@@0I@Z
-    ?get@data_1d_table@@QEBAMM@Z
-    ?get@data_2d_table@@QEBAMMM@Z
-    ?getFinishTime@ModelTimeQuantizer@@QEAANXZ
-    ?getFrequency@wRadioDevice@@QEBANXZ
     ?getGroup@@YAPEAVwControl@@PEBVMovingObject@@@Z
-    ?getInstance@IwWorldIFF@@SAPEAV1@XZ
-    ?getModulation@wRadioDevice@@QEBA?AW4wModulation@@XZ
     ?getName@MovingObject@@QEBAAEBV?$basic_string@D@ed@@XZ
-    ?getStartTime@ModelTimeQuantizer@@QEAANXZ
-    ?get_code@woSpot@@QEBAIXZ
-    ?get_mag_decl@magvar@@YAMMM@Z
-    ?get_target_name@wTVPictureSourceProvider@@SA?AV?$base_fixed_string@D$0M@@ed@@I@Z
-    ?get_target_size@wTVPictureSourceProvider@@SA?AVVec2i@osg@@I@Z
-    ?get_type@woSpot@@QEBAIXZ
-    ?globalLand@@3PEAVwTerrain@@EA DATA
-    ?globalModelTimeQuantizer@@3PEAVModelTimeQuantizer@@EA DATA
     ?globalWorldManager@@3PEAVWorldManager@@EA DATA
-    ?isOn@wRadioDevice@@QEBA_NXZ
-    ?registerToKill@wSimCalendar@@SAXPEAVSuicide@@@Z
-    ?set_code@woSpot@@QEAAXI@Z
-    ?set_point@woSpot@@QEAAXAEBVVec3d@osg@@@Z
-    ?set_start_point_local@woSpot@@QEAAXAEBVVec3d@osg@@@Z

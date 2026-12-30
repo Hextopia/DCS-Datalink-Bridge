@@ -1,18 +1,4 @@
 LIBRARY "edObjects.dll"
 EXPORTS
-    ??0SceneObject@@QEAA@I@Z
-    ??1SceneObject@@UEAA@XZ
-    ??BSceneObject@@QEBA_NXZ
-    ??_7SceneObject@@6B@ DATA
-    ??_7viObjectShape@@6BviObject@@@ DATA
-    ?CreateObject@viObjectShapeCustom@@SAPEAV1@PEBDAEBV?$wPosition3@M@@NPEAVviObjectNode@@@Z
-    ?Finish@viSearch@@QEAAXXZ
-    ?GetBoxList@viObjectManager@@QEAAHAEBVVec3f@osg@@0P6A_NPEAVviObject@@PEAVviSearch@@PEAX@Z3I@Z
     ?GetBoxList@viObjectManager@@QEAAHAEBVVec3f@osg@@0PEAPEAVviObject@@HI@Z
-    ?GetSegmentList@viObjectManager@@QEAAHAEBVVec3f@osg@@0P6A_NPEAVviObject@@PEAVviSearch@@PEAX@Z3I@Z
-    ?getObjectPosition@SceneObject@@UEBA?AVMatrixd@osg@@XZ
-    ?getObjectPosition@viObjectShape@@QEBA?AVMatrixd@osg@@XZ
-    ?getSceneObjectInterface@viObjectShape@@UEAAPEAVISceneObject@@XZ
-    ?instance@RegisterManager@@2PEAV1@EA DATA
     ?instance@viObjectManager@@2PEAV1@EA DATA
-    ?intersectSegment@@YAPEBDAEBVISceneObject@@AEBVVec3d@osg@@1AEAV23@AEAN2@Z

@@ -1,41 +1,9 @@
 LIBRARY "edCore.dll"
 EXPORTS
-    ??0Config@Lua@@QEAA@PEAUlua_State@@H@Z
-    ??0Identifier@Common@@QEAA@PEBD@Z
     ??0LinkBase@@QEAA@XZ
-    ??1Config@Lua@@QEAA@XZ
-    ??1Factory@Common@@UEAA@XZ
     ??1LinkBase@@QEAA@XZ
     ?Set@LinkBase@@IEAAXPEAVLinkHost@@@Z
-    ?addFactory@FactoryManager@Common@@IEAAXPEAVFactory@2@@Z
-    ?addIdentifier@Factory@Common@@QEAAXAEBVIdentifier@2@@Z
-    ?appendf@?$basic_string@D@ed@@QEAAAEAV12@PEBDZZ
-    ?callFunction@RenderingThread@ed@@YAXAEBV?$function@$$A6AXXZ@std@@PEBD@Z
     ?format@?$basic_string@D@ed@@QEAAAEAV12@PEBDZZ
-    ?get@Config@Lua@@QEAAXH@Z
-    ?get@Config@Lua@@QEAAXPEBD@Z
-    ?getRegistry@@YAXPEAPEAVFactoryManager@Common@@@Z
-    ?iconv_utf8_from_wchar@ed@@YA?AV?$basic_string@D@1@V?$basic_string_view@_WU?$char_traits@_W@std@@@std@@@Z
-    ?inRenderThread@RenderingThread@ed@@YA_NXZ
-    ?isActive@RenderingThread@ed@@YA_NXZ
     ?lock@mutex@ed@@QEAAXXZ
-    ?open@Config@Lua@@QEAA_NH@Z
-    ?open@Config@Lua@@QEAA_NPEBD@Z
-    ?pop@Config@Lua@@QEAA_NPEAH@Z
-    ?pop@Config@Lua@@QEAA_NPEAM@Z
-    ?pop@Config@Lua@@QEAA_NPEAN@Z
-    ?pop@Config@Lua@@QEAA_NPEAV?$basic_string@D@ed@@@Z
-    ?pop@Config@Lua@@QEAA_NPEA_N@Z
-    ?proceed@SyncTaskQueue@ed@@QEAANN@Z
-    ?quick_get_memory@?$TFrameMemoryHeap@$00@@QEAAPEAX_K@Z
-    ?removeFactory@FactoryManager@Common@@QEAAXPEAVFactory@2@@Z
-    ?reset_memory@?$TFrameMemoryHeap@$00@@QEAAXXZ
     ?unlock@mutex@ed@@QEAAXXZ
-    ED_get_time
-    ED_lua_close
-    ED_lua_loadfile
-    ED_lua_open
-    ED_lua_openlibs
-    ED_lua_pcall
-    ed_log
-    ed_vlogf
+    ?globalMail@@3PEAVServer@Mail@@EA DATA
